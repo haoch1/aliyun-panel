@@ -12,7 +12,7 @@ const short = (v) =>
     .replace(/\s+/g, " ")
     .slice(0, 180);
 export const telegramText = (item) => formatNotification(item, true);
-export function telegramRequest(n, payload) {
+export function telegramRequest(n, payload, signal) {
   const url = new URL(
     n.apiBase.replace(/\/$/, "") + "/bot" + n.telegramToken + "/sendMessage",
   );
@@ -26,7 +26,9 @@ export function telegramRequest(n, payload) {
       {
         method: "POST",
         agent,
-        signal: AbortSignal.timeout(15000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
+          : AbortSignal.timeout(15000),
         headers: {
           "content-type": "application/json",
           "content-length": Buffer.byteLength(body),
@@ -54,7 +56,14 @@ export function telegramRequest(n, payload) {
                 "Telegram HTTP " +
                   res.statusCode +
                   (data?.description
-                    ? "：" + short(data.description)
+                    ? "：" +
+                      short(
+                        errorText(
+                          data.description,
+                          [n.telegramToken, n.telegramChatId],
+                          "Telegram",
+                        ),
+                      )
                     : "：发送失败"),
               );
               const retryAfter = Number(data?.parameters?.retry_after);
@@ -78,6 +87,8 @@ export class Notifications {
     this.store = store;
     this.sendOverride = send;
     this.running = false;
+    this.controller = new AbortController();
+    store.onClose.add(() => this.controller.abort());
   }
   channels() {
     const n = this.store.settings().notifications;
@@ -157,21 +168,22 @@ export class Notifications {
     if (this.sendOverride) return this.sendOverride(item);
     const n = this.store.settings().notifications;
     if (!this.channels().length) throw new Error("Telegram 配置未完成");
-    return telegramRequest(n, {
-      chat_id: n.telegramChatId,
-      text: telegramText(item),
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-    });
+    return telegramRequest(
+      n,
+      {
+        chat_id: n.telegramChatId,
+        text: telegramText(item),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      },
+      this.controller.signal,
+    );
   }
   async tick() {
-    if (this.running) return;
+    if (this.running || this.store.closed) return;
     this.running = true;
     try {
-      for (const item of this.store
-        .list("outbox")
-        .filter((x) => x.status === "queued" && x.nextAt <= Date.now())
-        .slice(0, 3)) {
+      for (const item of this.store.dueNotifications(Date.now())) {
         if ((this.store.get("health", "telegram")?.retryAt || 0) > Date.now())
           break;
         const n = this.store.settings().notifications;
@@ -189,25 +201,8 @@ export class Notifications {
         }
         try {
           await this.send(item);
-          this.store.put("outbox", item.id, {
-            ...item,
-            status: "sent",
-            sentAt: Date.now(),
-            attempts: item.attempts + 1,
-            error: undefined,
-          });
-          this.store.audit({
-            action: "notification-sent",
-            category: "notification",
-            detail: item.title + " · 已发送",
-            context: {
-              notificationId: item.id,
-              title: item.title,
-              attempts: item.attempts + 1,
-              content: formatNotification(item),
-            },
-          });
         } catch (e) {
+          if (this.store.closed) return;
           const attempts = item.attempts + 1;
           const retryAt =
             Number.isSafeInteger(e.retryAfter) && e.retryAfter > 0
@@ -220,9 +215,7 @@ export class Notifications {
             status: attempts >= 5 ? "failed" : "queued",
             error: errorText(
               e,
-              Object.values(this.store.settings().notifications).filter(
-                (x) => typeof x === "string",
-              ),
+              Object.values(n).filter((x) => typeof x === "string"),
               "Telegram",
             ),
             nextAt: Math.max(
@@ -244,7 +237,27 @@ export class Notifications {
               phase: failed.status,
             },
           });
+          continue;
         }
+        if (this.store.closed) return;
+        this.store.put("outbox", item.id, {
+          ...item,
+          status: "sent",
+          sentAt: Date.now(),
+          attempts: item.attempts + 1,
+          error: undefined,
+        });
+        this.store.audit({
+          action: "notification-sent",
+          category: "notification",
+          detail: item.title + " · 已发送",
+          context: {
+            notificationId: item.id,
+            title: item.title,
+            attempts: item.attempts + 1,
+            content: formatNotification(item),
+          },
+        });
       }
     } finally {
       this.running = false;

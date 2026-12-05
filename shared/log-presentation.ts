@@ -148,6 +148,9 @@ export function eventLogSummary(c: any) {
   if (c.stoppedMode)
     parts.push(c.stoppedMode === "KeepCharging" ? "普通停机" : "节省停机");
   if (c.cycle) parts.push("账期 " + c.cycle);
+  if (c.holdMonth) parts.push("熔断账月 " + c.holdMonth);
+  if (c.recoveryMonth || c.currentMonth)
+    parts.push("恢复账月 " + (c.recoveryMonth || c.currentMonth));
   if (c.availableAmount != null)
     parts.push(
       "余额 " + Number(c.availableAmount).toFixed(2) + " " + (c.currency || ""),

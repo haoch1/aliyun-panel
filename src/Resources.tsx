@@ -1,5 +1,5 @@
 import { ArrowDownUp, ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Instance } from "../shared/types";
 import { trafficRange, trafficTotals } from "../shared/traffic-presentation";
 import DailyTrafficChart from "./components/DailyTrafficChart";
@@ -9,6 +9,7 @@ import {
   date,
   Empty,
   ErrorBox,
+  Field,
   InstanceSelect,
   key,
   target,
@@ -19,6 +20,7 @@ import { useTraffic } from "./traffic-data";
 import { PageHeader } from "./components/ui/PageHeader";
 import { SegmentedControl } from "./components/ui/SegmentedControl";
 import { Table } from "./components/ui/Table";
+
 function TrafficAmount({ value }: { value: number | null }) {
   const [amount, unit] = bytes(value).split(" ");
   return (
@@ -28,31 +30,51 @@ function TrafficAmount({ value }: { value: number | null }) {
     </strong>
   );
 }
-export function Traffic({ instance: supplied }: { instance?: Instance }) {
-  const p = usePanel(),
-    selection = useInstance();
-  const instance = supplied
-    ? p.snapshot.items.find((i) => key(i) === key(supplied)) || supplied
-    : selection.instance;
-  const [days, setDays] = useState("month");
-  const t = instance ? target(instance) : undefined;
-  const d = useTraffic(instance, days, p.revision);
-  const rows = [...(d.data?.items || [])].sort((a, b) =>
-      b.date.localeCompare(a.date),
-    ),
-    totals = trafficTotals(rows);
+
+export function TrafficPage() {
+  const selection = useInstance();
   return (
-    <div className={"traffic-content" + (supplied ? " embedded-view" : "")}>
-      {!supplied && <PageHeader title="流量统计" icon={ArrowDownUp} />}
-      {!supplied && (
-        <div className="traffic-instance-picker">
-          <span>实例</span>
+    <>
+      <PageHeader title="流量统计" icon={ArrowDownUp} />
+      <section className="resource-picker" aria-label="选择实例">
+        <Field label="实例">
           <InstanceSelect
             value={selection.value}
             onChange={selection.setValue}
           />
-        </div>
-      )}
+        </Field>
+      </section>
+      <Traffic instance={selection.instance} />
+    </>
+  );
+}
+
+export function Traffic({
+  instance: supplied,
+  embedded = false,
+}: {
+  instance?: Instance;
+  embedded?: boolean;
+}) {
+  const p = usePanel();
+  const instance = useMemo(
+    () =>
+      supplied
+        ? p.snapshot.items.find((i) => key(i) === key(supplied)) || supplied
+        : undefined,
+    [supplied, p.snapshot.items],
+  );
+  const [days, setDays] = useState("month");
+  const t = instance ? target(instance) : undefined;
+  const d = useTraffic(instance, days, p.revision);
+  const rows = useMemo(
+    () =>
+      [...(d.data?.items || [])].sort((a, b) => b.date.localeCompare(a.date)),
+    [d.data?.items],
+  );
+  const totals = useMemo(() => trafficTotals(rows), [rows]);
+  return (
+    <div className={"traffic-content" + (embedded ? " embedded-view" : "")}>
       <div className="toolbar traffic-toolbar">
         <SegmentedControl
           label="统计范围"
@@ -126,7 +148,7 @@ export function Traffic({ instance: supplied }: { instance?: Instance }) {
             rows={rows}
             loading={d.initialLoading}
           />
-          <details className="traffic-details" open>
+          <details className="traffic-daily" open>
             <summary>
               <ChevronDown size={16} aria-hidden="true" />
               每日明细

@@ -35,6 +35,10 @@ export interface Rule {
   timezone: string;
   revision?: string;
   hold?: string;
+  /** Beijing billing month in which traffic protection latched (YYYY-MM). */
+  holdMonth?: string;
+  /** An explicit rule change cancelled a pending next-month recovery. */
+  trafficRecoveryCancelled?: boolean;
   lastCheck?: string;
   lastAction?: string;
   lastSchedule?: string;

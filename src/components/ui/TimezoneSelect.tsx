@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import Select from "./Select";
 
 const zones = [
@@ -15,7 +16,7 @@ const zones = [
   ["America/Los_Angeles", "美国太平洋时间 · America/Los_Angeles"],
   ["Australia/Sydney", "悉尼时间 · Australia/Sydney"],
   ["UTC", "协调世界时 · UTC"],
-];
+] as const;
 
 export default function TimezoneSelect({
   value,
@@ -30,9 +31,13 @@ export default function TimezoneSelect({
   id?: string;
   "aria-describedby"?: string;
 }) {
-  const options = zones.some(([zone]) => zone === value)
-    ? zones
-    : [...zones, [value, value]];
+  const options = useMemo(
+    () =>
+      !value || zones.some(([zone]) => zone === value)
+        ? zones
+        : [...zones, [value, value] as const],
+    [value],
+  );
   return (
     <Select
       id={id}

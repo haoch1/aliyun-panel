@@ -16,7 +16,6 @@ import {
   CardContent,
   CardFooter,
 } from "./ShadcnCard";
-
 import { InventorySkeleton, LoadingRegion } from "./Skeleton";
 
 const query = "(max-width: 900px)";
@@ -25,13 +24,58 @@ const subscribe = (notify: () => void) => {
   media.addEventListener("change", notify);
   return () => media.removeEventListener("change", notify);
 };
-type Cell = ReactElement<{ children?: ReactNode; "data-label"?: string }>;
+
+type Cell = ReactElement<{
+  children?: ReactNode;
+  "data-column"?: string;
+  "data-label"?: string;
+}>;
 type Row = ReactElement<{
   children?: ReactNode;
   className?: string;
   "data-selected"?: boolean;
   onContextMenu?: MouseEventHandler<HTMLTableRowElement>;
 }>;
+
+const specialColumns = new Set([
+  "select",
+  "instance",
+  "status",
+  "traffic",
+  "actions",
+  "实例",
+  "状态",
+  "本月流量",
+  "操作",
+]);
+
+// Network identifiers get their own line; compact metadata follows in two columns.
+const fieldOrder: Record<string, number> = {
+  ip: 0,
+  "公网 IP": 0,
+  network: 1,
+  网络: 1,
+  plan: 2,
+  "规格 / 价格": 2,
+  account: 3,
+  "账户 / 区域": 3,
+  keepalive: 4,
+  保活: 4,
+  billing: 5,
+  本月费用: 5,
+  "traffic-protection": 6,
+  流量保护: 6,
+  schedule: 7,
+  定时关机: 7,
+};
+
+function fieldRank(cell: Cell): number {
+  const col = cell.props["data-column"];
+  if (col && col in fieldOrder) return fieldOrder[col];
+  const label = cell.props["data-label"];
+  if (label && label in fieldOrder) return fieldOrder[label];
+  return 99;
+}
 
 /** Keep one set of data, selections and actions for the desktop table and mobile Card view. */
 export function InventoryTable({
@@ -66,38 +110,32 @@ export function InventoryTable({
             </Card>
           );
         const row = node as Row;
-        const cells = Children.toArray(row.props.children).filter(
-          (cell) => isValidElement(cell) && cell.type === "td",
-        ) as Cell[];
-        const cell = (label: string) =>
-          cells.find((cell) => cell.props["data-label"] === label);
-        const title = Children.toArray(cell("实例")?.props.children);
+        const byColumn = new Map<string, Cell>();
+        const fields: Cell[] = [];
+        let firstCell: Cell | undefined;
+        for (const child of Children.toArray(row.props.children)) {
+          if (!isValidElement(child) || child.type !== "td") continue;
+          const cell = child as Cell;
+          if (!firstCell) firstCell = cell;
+          const col = cell.props["data-column"];
+          const label = cell.props["data-label"];
+          if (col) byColumn.set(col, cell);
+          if (label) byColumn.set(label, cell);
+          const id = col || label;
+          if (label && id && !specialColumns.has(id)) {
+            fields.push(cell);
+          }
+        }
+        const selectCell = byColumn.get("select") ?? firstCell;
+        const instanceCell = byColumn.get("instance") ?? byColumn.get("实例");
+        const statusCell = byColumn.get("status") ?? byColumn.get("状态");
+        const trafficCell = byColumn.get("traffic") ?? byColumn.get("本月流量");
+        const actionsCell = byColumn.get("actions") ?? byColumn.get("操作");
+        const title = Children.toArray(instanceCell?.props.children);
         const selected =
           row.props["data-selected"] ||
           row.props.className?.split(" ").includes("selected");
-        const fields = cells.filter(
-          (item) =>
-            item.props["data-label"] &&
-            !["实例", "状态", "本月流量", "操作"].includes(
-              item.props["data-label"]!,
-            ),
-        );
-        // Network identifiers get their own line; compact metadata follows in two columns.
-        const order = [
-          "公网 IP",
-          "网络",
-          "规格 / 价格",
-          "账户 / 区域",
-          "保活",
-          "本月费用",
-          "流量保护",
-          "定时关机",
-        ];
-        fields.sort(
-          (a, b) =>
-            order.indexOf(a.props["data-label"]!) -
-            order.indexOf(b.props["data-label"]!),
-        );
+        fields.sort((a, b) => fieldRank(a) - fieldRank(b));
         return (
           <Card
             key={row.key || index}
@@ -116,19 +154,20 @@ export function InventoryTable({
               )}
               <CardAction>
                 <div className="inventory-card-actions">
-                  {cell("状态")?.props.children}
-                  {cells[0]?.props.children}
+                  {statusCell?.props.children}
+                  {selectCell?.props.children}
                 </div>
               </CardAction>
             </CardHeader>
             <CardContent>
               <div className="inventory-card-traffic">
-                {cell("本月流量")?.props.children}
+                {trafficCell?.props.children}
               </div>
               <dl className="inventory-card-fields">
                 {fields.map((item) => (
                   <div
-                    key={item.props["data-label"]}
+                    key={item.props["data-column"] || item.props["data-label"]}
+                    data-column={item.props["data-column"]}
                     data-field={item.props["data-label"]}
                   >
                     <dt>{item.props["data-label"]}</dt>
@@ -138,7 +177,7 @@ export function InventoryTable({
               </dl>
             </CardContent>
             <CardFooter className="justify-end">
-              {cell("操作")?.props.children}
+              {actionsCell?.props.children}
             </CardFooter>
           </Card>
         );

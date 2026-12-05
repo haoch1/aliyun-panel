@@ -125,10 +125,16 @@ export function LoadingForm() {
   );
 }
 
-export function PageLoading({ page }: { page: string }) {
+export function PageLoading({
+  page,
+  embedded = false,
+}: {
+  page: string;
+  embedded?: boolean;
+}) {
   if (page === "instances")
     return (
-      <div className="page-loading instances-loading">
+      <div className="page-loading instances-loading instance-inventory">
         <PageHeader
           title="实例管理"
           icon={Server}
@@ -159,7 +165,7 @@ export function PageLoading({ page }: { page: string }) {
           </div>
           <LoadingTable
             className="loading-desktop-inventory"
-            tableClassName="instances-table"
+            tableClassName="inventory-table instances-table"
             rows={3}
             columns={[
               "",
@@ -181,79 +187,124 @@ export function PageLoading({ page }: { page: string }) {
         </TablePanel>
       </div>
     );
-  return (
-    <div className="page-loading">
-      <PageHeader
-        title={
-          page === "traffic"
-            ? "流量统计"
-            : page === "audit"
-              ? "运行日志"
-              : page === "settings"
-                ? "系统设置"
-                : "账单与余额"
-        }
-        icon={
-          page === "traffic"
-            ? ArrowDownUp
-            : page === "audit"
-              ? FileText
-              : page === "settings"
-                ? SlidersHorizontal
-                : CreditCard
-        }
-      />
-      {page !== "settings" && (
-        <div className="loading-toolbar">
-          <Skeleton />
-          <Skeleton />
-        </div>
-      )}
-      {page === "traffic" ? (
-        <>
-          <div className="traffic-overview">
-            {[0, 1, 2].map((i) => (
-              <div key={i}>
-                <Skeleton className="skeleton-label" />
+  if (page === "traffic")
+    return (
+      <div className="page-loading">
+        {!embedded && (
+          <>
+            <PageHeader title="流量统计" icon={ArrowDownUp} />
+            <section className="resource-picker" aria-hidden="true">
+              <div className="field">
+                <label>实例</label>
+                <div className="custom-select">
+                  <Skeleton className="skeleton-input" />
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+        <div className={"traffic-content" + (embedded ? " embedded-view" : "")}>
+          <div className="toolbar traffic-toolbar" aria-hidden="true">
+            <Skeleton className="skeleton-segment" />
+          </div>
+          <section className="traffic-overview" aria-hidden="true">
+            {["入站流量", "出站流量", "合计流量"].map((label) => (
+              <div key={label}>
+                <span>{label}</span>
                 <Skeleton className="skeleton-stat" />
               </div>
             ))}
-          </div>
-          <div className="traffic-range">
+          </section>
+          <div className="traffic-range" aria-hidden="true">
             <Skeleton />
           </div>
-          <div className="daily-chart">
-            <Skeleton className="skeleton-title" />
+          <section className="daily-chart" aria-hidden="true">
+            <div className="daily-chart-heading">
+              <h2>每日流量</h2>
+              <span>入站 + 出站</span>
+            </div>
             <ChartSkeleton />
-          </div>
-        </>
-      ) : page === "audit" ? (
-        <LoadingLogs />
-      ) : page === "settings" ? (
-        <div className="settings-page">
-          <div className="settings-overview">
-            <Card title="监控设置">
-              <LoadingForm />
-            </Card>
-            <Card title="日志设置">
-              <Skeleton className="skeleton-label" />
-              <Skeleton className="skeleton-input" />
-            </Card>
-          </div>
-          <Card title="Telegram 通知">
-            <LoadingForm />
-          </Card>
+          </section>
         </div>
-      ) : (
-        <LoadingTable
-          tableClassName={page === "billing" ? "billing-table" : ""}
-          columns={
-            page === "billing"
-              ? ["实例", "地域", "可用余额", "税前金额", "查询状态"]
-              : ["实例", "状态", "公网 IP", "本月流量", "保活", "本月费用"]
-          }
+      </div>
+    );
+  if (page === "audit")
+    return (
+      <div className="page-loading">
+        <PageHeader
+          title="运行日志"
+          icon={FileText}
+          actions={<Skeleton className="skeleton-button" />}
         />
-      )}
+        <section className="table-panel log-feed" aria-hidden="true">
+          <div className="toolbar table-toolbar log-stream-filters">
+            <div className="custom-select">
+              <Skeleton className="skeleton-input" />
+            </div>
+            <div className="custom-select">
+              <Skeleton className="skeleton-input" />
+            </div>
+            <div className="search skeleton-search-box">
+              <Skeleton />
+            </div>
+          </div>
+          <div className="log-feed-head">
+            <Skeleton className="skeleton-segment" />
+          </div>
+          <LoadingLogs />
+          <nav className="pagination">
+            <div className="pagination-info">
+              <Skeleton className="skeleton-input" />
+              <Skeleton className="skeleton-meta" />
+            </div>
+            <div className="pagination-controls">
+              <Skeleton className="skeleton-button" />
+            </div>
+          </nav>
+        </section>
+      </div>
+    );
+  if (page === "settings")
+    return (
+      <div className="page-loading settings-page">
+        <PageHeader title="系统设置" icon={SlidersHorizontal} />
+        <Card title="监控设置">
+          <LoadingForm />
+        </Card>
+        <Card title="日志设置">
+          <Skeleton className="skeleton-label" />
+          <Skeleton className="skeleton-input" />
+        </Card>
+        <Card title="Telegram 通知">
+          <LoadingForm />
+        </Card>
+      </div>
+    );
+  return (
+    <div
+      className={
+        "page-loading billing-view" + (embedded ? " embedded-view" : "")
+      }
+    >
+      {!embedded && <PageHeader title="账单与余额" icon={CreditCard} />}
+      <TablePanel>
+        <div
+          className="toolbar table-toolbar billing-toolbar"
+          aria-hidden="true"
+        >
+          <div className="billing-filter">
+            <span className="muted">账期</span>
+            <div className="custom-select">
+              <Skeleton className="skeleton-input" />
+            </div>
+          </div>
+          <Skeleton className="skeleton-button" />
+        </div>
+        <LoadingTable
+          tableClassName="compact-table billing-table"
+          columns={["实例", "地域", "可用余额", "税前金额", "查询状态"]}
+        />
+      </TablePanel>
     </div>
   );
 }

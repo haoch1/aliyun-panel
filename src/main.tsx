@@ -12,6 +12,10 @@ import "./styles/views.css";
 import "./styles/traffic.css";
 import "./styles/skeleton.css";
 import "./styles/loading.css";
+import "./styles/inventory.css";
+import "./styles/auth.css";
+import "./styles/unified.css";
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider>
@@ -21,7 +25,3 @@ createRoot(document.getElementById("root")!).render(
     </ThemeProvider>
   </StrictMode>,
 );
-
-import "./styles/inventory.css";
-import "./styles/auth.css";
-import "./styles/unified.css";

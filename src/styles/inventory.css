@@ -5,7 +5,66 @@
 .inventory-traffic-heading {
   display: none;
 }
+.selection-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  min-height: var(--control-height);
+  cursor: pointer;
+}
 @media (min-width: 901px) {
+  /* Set the minimum on the table, so the wrapper can scroll at laptop widths. */
+  table.inventory-table {
+    table-layout: auto;
+    width: 100%;
+    min-width: 920px;
+  }
+  .inventory-table :is(th, td):first-child {
+    width: 44px;
+    padding-inline: 10px 4px;
+  }
+  .inventory-table th:first-child {
+    padding-block: 0;
+  }
+  .inventory-table thead .selection-box {
+    display: flex;
+    height: 38px;
+    min-height: 0;
+  }
+  .inventory-table :is(th, td):last-child {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    width: 96px;
+    min-width: 88px;
+    padding-inline: 10px 16px;
+    text-align: right;
+    border-inline-start: 1px solid var(--border);
+  }
+  .inventory-table th:last-child {
+    background: var(--subtle);
+  }
+  .inventory-table td:last-child {
+    background: var(--surface);
+  }
+  .inventory-table tbody tr:hover td:last-child {
+    background: color-mix(in srgb, var(--surface) 95%, var(--text));
+  }
+  .inventory-table tbody tr:is(.selected, [data-selected]) td:last-child {
+    background: color-mix(in srgb, var(--surface) 92%, var(--text));
+  }
+  .inventory-table td[data-label="实例"] {
+    overflow-wrap: anywhere;
+  }
+  .inventory-table td[data-label="本月流量"] {
+    min-width: 120px;
+  }
+  .inventory-table .instance-ipv6 .copy-text span {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .inventory-table td[data-label="本月流量"] .usage-trigger,
   .inventory-table td[data-label="本月流量"] .traffic-progress.compact {
     max-width: 240px;
@@ -24,55 +83,15 @@
   .instance-inventory {
     min-width: 0;
   }
-  .instance-inventory .page-heading {
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  .instance-inventory .page-heading > :first-child {
-    flex: 1 1 100%;
-  }
-  .instance-inventory .page-actions,
-  .instance-inventory .instances-heading > .row-actions {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
-  .instance-inventory .page-actions .button,
-  .instance-inventory .instances-heading > .row-actions .button {
-    width: 100%;
-    min-height: 44px;
-    font-size: var(--font-sm);
-  }
-  .instance-inventory .instances-overview {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: 16px;
-  }
-  .instance-inventory .instance-counts {
-    width: 100%;
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    font-family: inherit;
-    font-size: var(--font-sm);
-  }
-  .instance-inventory .instance-counts > span {
-    gap: 5px;
-    font-size: inherit;
-  }
-  .instance-inventory .instance-times {
-    width: 100%;
-    font-size: var(--font-xs);
-  }
-  .instance-inventory .table-panel {
+  :is(.instance-inventory, .instances-loading) .table-panel {
+    overflow: visible;
+    box-shadow: none;
     background: transparent;
     border: 0;
     border-radius: 0;
   }
-  .instance-inventory .instances-toolbar {
+  :is(.instance-inventory, .instances-loading) .instances-toolbar {
+    --select-all-width: 72px;
     display: flex;
     flex-wrap: wrap;
     padding: 12px;
@@ -106,10 +125,26 @@
     justify-content: center;
     gap: 8px;
     padding: 0 10px;
-    min-height: 44px;
+    min-height: var(--control-height);
     cursor: pointer;
     font-size: var(--font-sm);
     color: var(--muted);
+  }
+  .instances-toolbar .inventory-select-all {
+    min-width: var(--select-all-width);
+  }
+  .inventory-select-all > .selection-box {
+    display: contents;
+  }
+  .instances-loading .instances-toolbar .skeleton-filter {
+    flex: 1;
+    min-width: 0;
+  }
+  /* The static route skeleton has no checkbox node until the inventory mounts. */
+  .instances-loading .instances-toolbar:not(:has(.inventory-select-all))::after {
+    content: "";
+    flex: 0 0 var(--select-all-width);
+    height: var(--control-height);
   }
   .instance-inventory .selection-actions {
     width: 100%;
@@ -126,6 +161,13 @@
 .inventory-cards {
   display: grid;
   gap: 12px;
+}
+.inventory-cards [data-slot="card"] {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: none;
 }
 .inventory-cards [data-slot="card"][data-selected] {
   outline: 1px solid var(--focus);
@@ -157,8 +199,8 @@
 }
 .inventory-card-actions .selection-box {
   display: inline-flex;
-  width: 36px;
-  height: 36px;
+  width: var(--control-height);
+  height: var(--control-height);
   align-items: center;
   justify-content: center;
   cursor: pointer;
@@ -239,12 +281,6 @@
 .inventory-card-fields [data-field="网络"] dt {
   display: none;
 }
-.inventory-card-fields [data-field="公网 IP"] .data-region-inline {
-  display: block;
-}
-.inventory-card-fields [data-field="公网 IP"] .ipv4-address .copy-text span {
-  white-space: nowrap;
-}
 .inventory-card-fields .instance-addresses {
   min-width: 0;
 }
@@ -264,4 +300,25 @@
 .inventory-card-fields .instance-region span {
   display: inline;
   white-space: normal;
+}
+
+/* Aliyun wraps fields in a loading region; Lightsail's first network row is IPv4. */
+.inventory-card-fields [data-field="公网 IP"] .data-region-inline {
+  display: block;
+}
+.inventory-card-fields .ipv4-address .copy-text,
+.inventory-card-fields .instance-addresses > :first-child .copy-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+.inventory-card-fields .ipv4-address .copy-text span,
+.inventory-card-fields .instance-addresses > :first-child .copy-text span {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+@media (pointer: coarse) {
+  .selection-box {
+    min-width: 44px;
+  }
 }

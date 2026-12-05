@@ -17,6 +17,7 @@ import {
   formatNotification,
   notificationIcon,
   notificationExamples,
+  operationTitle,
 } from "../shared/notifications.ts";
 
 test("通知使用统一彩色语义图标，异常优先于动作和汇总", () => {
@@ -172,6 +173,34 @@ test("每个自动通知类型有对应示例，按单独勾选准确筛选包�
       notificationType({ title, level: "error" }),
       "operation-error",
     );
+});
+
+test("跨月恢复开机沿用流量保护恢复通知，异常独立归类", () => {
+  const title = operationTitle("traffic-recovery", "start");
+  assert.equal(title, "流量保护恢复开机");
+  assert.equal(notificationType({ title }), "traffic-recovery");
+  assert.equal(notificationType({ title, level: "error" }), "operation-error");
+  assert.equal(
+    wantsNotification(
+      { notifications: { events: ["traffic-recovery"] } },
+      { title },
+    ),
+    true,
+  );
+  assert.equal(
+    wantsNotification(
+      { notifications: { events: ["keepalive", "traffic"] } },
+      { title },
+    ),
+    false,
+  );
+  assert.equal(
+    wantsNotification(
+      { notifications: { events: ["operation-error"] } },
+      { title, level: "error" },
+    ),
+    true,
+  );
 });
 
 test("实际队列只接收勾选类型，动作成功和失败可独立选择", (t) => {

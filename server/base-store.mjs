@@ -13,10 +13,55 @@ import { DatabaseSync } from "node:sqlite";
 import { auditDefaultDetail } from "../shared/audit-actions.ts";
 
 export class Store {
+  closed = false;
   onClose = new Set();
   onEvent = new Set();
   _accountsCache = null;
+  #statements = new Map();
+  #pendingEvents = null;
+  prepare(sql) {
+    let statement = this.#statements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql);
+      if (this.#statements.size >= 64)
+        this.#statements.delete(this.#statements.keys().next().value);
+      this.#statements.set(sql, statement);
+    }
+    return statement;
+  }
+  // Store writes are synchronous. Nested writes publish only after commit.
+  transaction(write) {
+    const parent = this.#pendingEvents;
+    // Acquire the writer lock before reading state in a read/modify/write
+    // transaction. Separate workers must not both make decisions against the
+    // same stale SQLite snapshot.
+    const top = !this.db.isTransaction;
+    this.db.exec(top ? "BEGIN IMMEDIATE" : "SAVEPOINT store_write");
+    this.#pendingEvents = new Set();
+    let result, events;
+    try {
+      result = write();
+      this.db.exec(top ? "COMMIT" : "RELEASE store_write");
+      events = this.#pendingEvents;
+    } catch (error) {
+      // SQLite can roll back the whole transaction itself (including savepoints).
+      if (this.db.isTransaction)
+        this.db.exec(
+          top ? "ROLLBACK" : "ROLLBACK TO store_write; RELEASE store_write",
+        );
+      this.invalidateAccountCache();
+      throw error;
+    } finally {
+      this.#pendingEvents = parent;
+    }
+    for (const event of events) this.emit(event);
+    return result;
+  }
   emit(type) {
+    if (this.#pendingEvents) {
+      this.#pendingEvents.add(type);
+      return;
+    }
     for (const listener of [...this.onEvent]) {
       try {
         listener(type);
@@ -39,7 +84,8 @@ export class Store {
       this.key = readFileSync(keyPath);
     }
     this.db = new DatabaseSync(join(dir, "panel.sqlite"));
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
+    this.db
+      .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,meta TEXT NOT NULL,secret TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,csrf TEXT NOT NULL,expires INTEGER NOT NULL);
@@ -49,7 +95,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS launch_network_status ON launch_network(json_extract(body, '$.status'));
       CREATE INDEX IF NOT EXISTS launch_network_at ON launch_network(json_extract(body, '$.at'));
       CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY,at TEXT NOT NULL,account TEXT,action TEXT NOT NULL,target TEXT,status TEXT NOT NULL,detail TEXT);
-      CREATE INDEX IF NOT EXISTS audit_at ON audit(at DESC);`);
+      CREATE INDEX IF NOT EXISTS audit_chronological ON audit(at);
+      DROP INDEX IF EXISTS audit_at;`);
   }
   config(key, value) {
     if (value !== undefined)
@@ -57,7 +104,7 @@ export class Store {
         .prepare("INSERT OR REPLACE INTO config VALUES(?,?)")
         .run(key, JSON.stringify(value));
     return JSON.parse(
-      this.db.prepare("SELECT value FROM config WHERE key=?").get(key)?.value ??
+      this.prepare("SELECT value FROM config WHERE key=?").get(key)?.value ??
         "null",
     );
   }
@@ -80,11 +127,11 @@ export class Store {
   }
   setPassword(password) {
     const salt = randomBytes(16).toString("hex");
-    this.config("admin", {
-      salt,
-      hash: scryptSync(password, salt, 64).toString("hex"),
+    const hash = scryptSync(password, salt, 64).toString("hex");
+    this.transaction(() => {
+      this.config("admin", { salt, hash });
+      this.db.exec("DELETE FROM sessions");
     });
-    this.db.exec("DELETE FROM sessions");
   }
   verifyPassword(password) {
     const a = this.config("admin");
@@ -117,20 +164,22 @@ export class Store {
   }
   sessionByHash(hash) {
     return (
-      this.db
-        .prepare("SELECT * FROM sessions WHERE hash=? AND expires>?")
-        .get(hash, Date.now()) ?? null
+      this.prepare("SELECT * FROM sessions WHERE hash=? AND expires>?").get(
+        hash,
+        Date.now(),
+      ) ?? null
     );
   }
   renewSession(token, hours) {
     if (!Number.isInteger(hours) || hours < 1 || hours > 2160)
       throw new Error("登录有效期须为 1–2160 小时");
-    if (!this.session(token)) return null;
-    const expires = Date.now() + hours * 3600000;
-    this.db
-      .prepare("UPDATE sessions SET expires=? WHERE hash=?")
-      .run(expires, this.hash(token));
-    return { expires };
+    if (!token) return null;
+    const now = Date.now(),
+      expires = now + hours * 3600000;
+    const changed = this.prepare(
+      "UPDATE sessions SET expires=? WHERE hash=? AND expires>?",
+    ).run(expires, this.hash(token), now).changes;
+    return changed ? { expires } : null;
   }
   deleteSession(token) {
     if (token)
@@ -163,15 +212,18 @@ export class Store {
       credentials: this.decrypt(r.secret),
     };
   }
-  saveAccount(meta, credentials, id = randomUUID()) {
+  invalidateAccountCache() {
     this._accountsCache = null;
+  }
+  saveAccount(meta, credentials, id = randomUUID()) {
+    this.invalidateAccountCache();
     this.db
       .prepare("INSERT OR REPLACE INTO accounts VALUES(?,?,?)")
       .run(id, JSON.stringify(meta), this.encrypt(credentials));
     return { id, ...meta };
   }
   deleteAccount(id) {
-    this._accountsCache = null;
+    this.invalidateAccountCache();
     this.db.prepare("DELETE FROM accounts WHERE id=?").run(id);
     this.db
       .prepare(
@@ -213,17 +265,13 @@ export class Store {
   deleteSnapshot(key) {
     this.db.prepare("DELETE FROM resource_snapshots WHERE key=?").run(key);
   }
-  audit({
-    account = "",
-    action,
-    target = "",
-    status = "success",
-    detail = "",
-  }) {
+  audit(
+    { account = "", action, target = "", status = "success", detail = "" },
+    saveDetail,
+  ) {
     const id = randomUUID();
-    this.db
-      .prepare("INSERT INTO audit VALUES(?,?,?,?,?,?,?)")
-      .run(
+    return this.transaction(() => {
+      this.prepare("INSERT INTO audit VALUES(?,?,?,?,?,?,?)").run(
         id,
         new Date().toISOString(),
         account,
@@ -232,20 +280,20 @@ export class Store {
         status,
         (detail || auditDefaultDetail(action, status)).slice(0, 4000),
       );
-    this.pruneLogs();
-    this.emit("audit");
-    return id;
+      this.emit("audit");
+      saveDetail?.(id);
+      this.pruneLogs();
+      return id;
+    });
   }
   logLimit() {
     return 5000;
   }
   pruneLogs() {
     return Number(
-      this.db
-        .prepare(
-          "DELETE FROM audit WHERE id IN (SELECT id FROM audit ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?)",
-        )
-        .run(this.logLimit()).changes,
+      this.prepare(
+        "DELETE FROM audit WHERE rowid IN (SELECT rowid FROM audit ORDER BY at, rowid LIMIT max(0, (SELECT count(*) FROM audit) - ?))",
+      ).run(this.logLimit()).changes,
     );
   }
   updateAudit(id, { status, detail }) {
@@ -333,7 +381,20 @@ export class Store {
       .run(rule.key, JSON.stringify(rule));
   }
   close() {
-    for (const stop of this.onClose) stop();
+    if (this.closed) return;
+    this.closed = true;
+    const errors = [];
+    for (const stop of this.onClose) {
+      try {
+        stop();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    this.onClose.clear();
+    this.onEvent.clear();
+    this.#statements.clear();
     this.db.close();
+    if (errors.length) throw new AggregateError(errors, "关闭存储时清理失败");
   }
 }

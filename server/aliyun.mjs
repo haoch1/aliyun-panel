@@ -57,7 +57,7 @@ export function errorText(error, secrets = [], provider = "阿里云") {
     return api + "域名暂时无法解析，请稍后重试";
   if (code === "ETIMEDOUT") return api + "连接超时，请稍后重试";
   if (code) return api + "连接暂时中断，请稍后重试";
-  let text = String(error?.message || error || "请求失败").slice(0, 3000);
+  let text = String(error?.message || error || "请求失败");
   for (const s of secrets.filter(Boolean))
     text = text.split(s).join("[已隐藏]");
   return text
@@ -65,7 +65,8 @@ export function errorText(error, secrets = [], provider = "阿里云") {
     .replace(
       /(accessKeySecret|SecurityToken|token|Signature)([=:"\s]+)[^\s&,"}]+/gi,
       "$1$2[已隐藏]",
-    );
+    )
+    .slice(0, 3000);
 }
 export class AliyunGateway {
   constructor(store, { rpc } = {}) {
@@ -76,7 +77,10 @@ export class AliyunGateway {
     this.pending = new Map();
     this.epoch = 0;
     const timer = setInterval(() => this.pruneCache(), 30000).unref();
-    store.onClose?.add(() => clearInterval(timer));
+    store.onClose?.add(() => {
+      clearInterval(timer);
+      this.invalidate();
+    });
   }
   invalidate() {
     this.epoch++;
@@ -89,7 +93,7 @@ export class AliyunGateway {
       .update(JSON.stringify(a.credentials))
       .digest("hex");
     const key = JSON.stringify([product, a.id, fingerprint, region, a.site]);
-    if (!this.clients.has(key)) {
+    if (a.temporary || !this.clients.has(key)) {
       const Core = require("@alicloud/openapi-core"),
         Dara = require("@darabonba/typescript");
       const endpoint =
@@ -115,6 +119,7 @@ export class AliyunGateway {
         retryOptions: new Dara.RetryOptions({ retryable: false }),
       });
       const client = new (sdk(product).default)(c);
+      if (a.temporary) return client;
       if (this.clients.size >= cacheLimit)
         this.clients.delete(this.clients.keys().next().value);
       this.clients.set(key, client);
@@ -147,6 +152,7 @@ export class AliyunGateway {
     const method = action[0].toLowerCase() + action.slice(1) + "WithOptions";
     const attempts = write ? 1 : 3;
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (this.store.closed) throw new Error("服务已关闭");
       try {
         let response;
         if (typeof c[method] === "function") {
@@ -163,7 +169,10 @@ export class AliyunGateway {
           body?.success === false ||
           (body?.code && !["Success", "200", "OK"].includes(body.code))
         )
-          throw new Error(`${body.code}: ${body.message || "接口拒绝请求"}`);
+          throw Object.assign(
+            new Error(`${body.code}: ${body.message || "接口拒绝请求"}`),
+            { code: body.code },
+          );
         return body;
       } catch (e) {
         const code = networkErrorCode(e);
@@ -212,6 +221,7 @@ export class AliyunGateway {
     const body = await this.call(
       {
         id: "validation",
+        temporary: true,
         site: data.site,
         credentials: {
           accessKeyId: data.accessKeyId,
@@ -230,16 +240,20 @@ export class AliyunGateway {
     };
   }
   regions(accountId) {
-    return this.cached(
-      "regions:" + (typeof accountId === "string" ? accountId : accountId.id),
-      3600000,
-      async () => {
-        const b = await this.call(accountId, "cn-hangzhou", "DescribeRegions", {
-          acceptLanguage: "zh-CN",
-        });
-        return list(b.regions?.region);
-      },
-    );
+    const read = async () => {
+      const b = await this.call(accountId, "cn-hangzhou", "DescribeRegions", {
+        acceptLanguage: "zh-CN",
+      });
+      return list(b.regions?.region);
+    };
+    return accountId.temporary
+      ? read()
+      : this.cached(
+          "regions:" +
+            (typeof accountId === "string" ? accountId : accountId.id),
+          3600000,
+          read,
+        );
   }
   async instances(accountId, region, ids) {
     const items = [];
@@ -338,7 +352,7 @@ export class AliyunGateway {
   }
   async status(t) {
     const i = await this.instance(t);
-    if (!i) throw new Error("云端未返回 ECS 实例状态");
+    if (!i?.status) throw new Error("云端未返回 ECS 实例状态");
     return i.status;
   }
   async usage(accountId, region, ids, { cycleCache } = {}) {

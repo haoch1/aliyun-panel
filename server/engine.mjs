@@ -8,9 +8,8 @@ import { randomUUID } from "node:crypto";
 import {
   decide,
   zoned,
-  usageOver,
   schedule,
-  clockDue,
+  clockDueDate,
   thresholdTransition,
 } from "./policy.mjs";
 import { errorText } from "./aliyun.mjs";
@@ -27,6 +26,7 @@ export class Engine {
     this.billing = new BillingService(store, gateway, service, notify);
     this.lastCycle = 0;
     this.lastMonth = "";
+    store.onClose.add(() => this.stop());
   }
   lease() {
     const now = Date.now(),
@@ -37,16 +37,27 @@ export class Engine {
       )
       .run(body, now, this.owner).changes;
   }
+  recordError(key, error) {
+    if (this.store.closed) return;
+    try {
+      this.store.put("health", key, {
+        at: Date.now(),
+        error: errorText(error),
+      });
+    } catch {
+      console.error("后台任务错误未能写入健康状态");
+    }
+  }
   start() {
+    if (this.timers.length || this.store.closed) return;
+    this.paused = false;
     const every = (fn, ms) => {
-      const tick = () => {
-        if (!this.paused && this.lease())
-          fn().catch((e) =>
-            this.store.put("health", "lastError", {
-              at: Date.now(),
-              error: errorText(e),
-            }),
-          );
+      const tick = async () => {
+        try {
+          if (!this.paused && this.lease()) await fn();
+        } catch (e) {
+          this.recordError("lastError", e);
+        }
       };
       const timer = setInterval(tick, ms);
       timer.unref();
@@ -54,8 +65,7 @@ export class Engine {
       return tick;
     };
     const jobs = every(async () => {
-      this.jobs.tick();
-      this.notify.tick();
+      await Promise.all([this.jobs.tick(), this.notify.tick()]);
     }, 5000);
     const policy = every(() => this.cycle(), 60000);
     const reports = every(() => this.reports(), 60000);
@@ -63,7 +73,6 @@ export class Engine {
     jobs();
     policy();
     reports();
-    this.store.onClose.add(() => this.stop());
   }
   stop() {
     this.paused = true;
@@ -71,6 +80,7 @@ export class Engine {
     this.timers = [];
   }
   async cycle(force = false, filter = {}) {
+    if (this.store.closed || this.paused) return;
     if (this.cyclePromise) {
       if (force) {
         await this.cyclePromise;
@@ -112,12 +122,9 @@ export class Engine {
       return;
     }
     const month = zoned(new Date(), "Asia/Shanghai").month;
+    const accountIds = new Set(this.store.accounts().map((a) => a.id));
     const scheduledDue = this.store.list("rule").some((r) => {
-      if (
-        !r.scheduleEnabled ||
-        r.paused ||
-        !this.store.accounts().some((a) => a.id === r.accountId)
-      )
+      if (!r.scheduleEnabled || r.paused || !accountIds.has(r.accountId))
         return false;
       const time = schedule(r, new Date());
       const previous = this.store.get("health", "monitor:" + resourceKey(r));
@@ -154,179 +161,192 @@ export class Engine {
       if (!this.service.scopes().some((s) => s.items.length))
         await this.service.refresh(filter);
       else await this.service.statusCycle(filter);
+      if (this.store.closed || this.paused) return;
+      const settings = this.store.settings();
       for (const i of this.service.instances(filter).items) {
-        let rule = this.store.rule(i);
-        const now = Date.now(),
-          traffic = usageOver(rule, i.usage, now);
-        const thresholdKey = "threshold:" + resourceKey(i);
-        const threshold = thresholdTransition(
-          this.store.get("health", thresholdKey),
-          rule,
-          i.usage,
-          now,
-        );
-        let released = false;
-        if (
-          rule.hold === "traffic" &&
-          rule.thresholdEnabled &&
-          rule.autoRecover &&
-          !rule.paused &&
-          traffic.valid &&
-          !traffic.over
-        ) {
-          this.store.progress(i, {
-            hold: undefined,
-            reason: "流量已恢复安全，重新检查运行规则",
-          });
-          rule = this.store.rule(i);
-          released = true;
-        }
-        this.store.put("health", thresholdKey, threshold.state);
-        if (threshold.event === "threshold")
-          this.notify.event(
-            thresholdKey + ":" + threshold.state.sequence,
-            "流量阈值告警",
-            `已达到 ${rule.thresholdUnit === "gib" ? rule.thresholdGiB + " GB" : rule.thresholdPercent + "%"}，${rule.thresholdAction === "stop" ? "按保护规则关机" : "仅通知"}`,
-            {
-              level: "warning",
-              instance: { name: i.name, region: i.region, usage: i.usage },
-            },
+        this.store.transaction(() => {
+          let rule = this.store.rule(i);
+          const now = Date.now();
+          const thresholdKey = "threshold:" + resourceKey(i);
+          const threshold = thresholdTransition(
+            this.store.get("health", thresholdKey),
+            rule,
+            i.usage,
+            now,
           );
-        if (threshold.event === "recovery" || released) {
-          const reason =
-            rule.hold === "traffic"
-              ? "流量已低于阈值，自动恢复未开启，继续保持停机"
-              : "流量已低于阈值，按保活与定时规则重新检查";
-          this.notify.event(
-            "traffic-recovery:" + randomUUID(),
-            "流量保护恢复",
-            reason,
-            { instance: { name: i.name, region: i.region, usage: i.usage } },
-          );
-          this.store.audit({
-            action: "traffic-recovery",
-            category: "automation",
-            target: i.name,
-            detail: reason,
-            context: {
-              instanceId: i.id,
-              region: i.region,
-              usage: i.usage,
-              autoRecover: rule.autoRecover,
-              released,
-            },
-          });
-        }
-        const d = decide(i, rule, this.store.settings(), {
-          now,
-          busy: !!this.jobs.busy(i),
-          statusFresh:
-            !!i.statusAt && now - i.statusAt < 70000 && !i.statusError,
-        });
-        if (d.action && this.jobs.controlBackoff(i)) {
-          d.action = undefined;
-          d.source = undefined;
-          d.scheduleKey = undefined;
-          d.reason = "云端权限或安全限制，等待冷却后按当前规则重试";
-        }
-        this.store.progress(i, {
-          lastCheck: new Date(now).toISOString(),
-          reason: d.reason,
-          ...(d.latch ? { hold: "traffic" } : {}),
-        });
-        results.push({
-          id: i.id,
-          name: i.name,
-          accountId: i.accountId,
-          accountName: i.accountName,
-          region: i.region,
-          status: i.status,
-          statusAt: i.statusAt,
-          usage: i.usage,
-          billing: i.billing,
-          keepAlive: i.effectiveKeepAlive,
-          paused: rule.paused,
-          hold: this.store.rule(i).hold,
-          stoppedMode: rule.stoppedMode || "KeepCharging",
-          thresholdEnabled: rule.thresholdEnabled,
-          threshold:
-            rule.thresholdUnit === "gib"
-              ? rule.thresholdGiB + " GB"
-              : rule.thresholdPercent + "%",
-          thresholdAction: rule.thresholdAction,
-          scheduleEnabled: rule.scheduleEnabled,
-          start: rule.start,
-          stop: rule.stop,
-          timezone: rule.timezone,
-          decision: d.action || "none",
-          execution: d.action ? "queued" : "none",
-          source: d.source,
-          reason: d.reason,
-          error: i.statusError || i.usage?.error,
-        });
-        if (d.action) {
-          try {
-            const job = this.jobs.enqueue(i, d.action, d.source, {
-              revision: rule.revision,
-              scheduleKey: d.scheduleKey,
-              stoppedMode: rule.stoppedMode || "KeepCharging",
+          this.store.put("health", thresholdKey, threshold.state);
+          if (threshold.event === "threshold")
+            this.notify.event(
+              thresholdKey + ":" + threshold.state.sequence,
+              "流量阈值告警",
+              `已达到 ${rule.thresholdUnit === "gib" ? rule.thresholdGiB + " GB" : rule.thresholdPercent + "%"}，${rule.thresholdAction === "stop" ? "按保护规则关机" : "仅通知"}`,
+              {
+                level: "warning",
+                instance: { name: i.name, region: i.region, usage: i.usage },
+              },
+            );
+          if (threshold.event === "recovery" && rule.hold !== "traffic") {
+            const reason = "流量已低于阈值，按保活与定时规则重新检查";
+            this.notify.event(
+              "traffic-recovery:" + randomUUID(),
+              "流量保护恢复",
+              reason,
+              { instance: { name: i.name, region: i.region, usage: i.usage } },
+            );
+            this.store.audit({
+              action: "traffic-recovery",
+              category: "automation",
+              target: i.name,
+              detail: reason,
+              context: {
+                instanceId: i.id,
+                region: i.region,
+                usage: i.usage,
+                released: false,
+              },
             });
-            results.at(-1).jobId = job.id;
-            results.at(-1).execution = job.status;
-          } catch (e) {
-            results.at(-1).error = errorText(e);
-            results.at(-1).execution = "failed";
-            this.store.progress(i, { reason: errorText(e) });
           }
-        }
-        const previous = this.store.get("health", "monitor:" + resourceKey(i));
-        const error = i.statusError || i.usage?.error || undefined;
-        const signature = error
-          ? error.replace(/[a-f0-9-]{20,}/gi, "...").slice(0, 100)
-          : "";
-        if (signature && previous?.error !== signature)
-          this.notify.event(
-            "monitor-error:" + randomUUID(),
-            "检测异常",
-            errorText(error).slice(0, 160),
-            { level: "error", instance: { name: i.name, region: i.region } },
+          const d = decide(i, rule, settings, {
+            now,
+            busy: !!this.jobs.busy(i),
+            statusFresh:
+              !!i.statusAt && now - i.statusAt < 70000 && !i.statusError,
+          });
+          if (d.action && this.jobs.controlBackoff(i)) {
+            d.action = undefined;
+            d.source = undefined;
+            d.scheduleKey = undefined;
+            // A stopped instance awaiting its one-shot recovery stays latched
+            // until it can enqueue a start, even with keepAlive disabled.
+            if (i.status === "Stopped" && schedule(rule, new Date(now)).allowed)
+              d.releaseTraffic = undefined;
+            d.reason = "云端权限或安全限制，等待冷却后按当前规则重试";
+          }
+          if (d.releaseTraffic && d.action !== "start") {
+            this.jobs.releaseTraffic(
+              i,
+              rule,
+              i,
+              schedule(rule, new Date(now)).allowed
+                ? "新账月流量安全，实例已运行，解除流量保护"
+                : "新账月流量安全，解除流量保护，等待定时开机窗口",
+            );
+            rule = this.store.rule(i);
+          }
+          this.store.progress(i, {
+            lastCheck: new Date(now).toISOString(),
+            reason: d.reason,
+            ...(d.latch
+              ? {
+                  hold: "traffic",
+                  holdMonth: zoned(now, "Asia/Shanghai").month,
+                }
+              : {}),
+          });
+          results.push({
+            id: i.id,
+            name: i.name,
+            accountId: i.accountId,
+            accountName: i.accountName,
+            region: i.region,
+            status: i.status,
+            statusAt: i.statusAt,
+            usage: i.usage,
+            billing: i.billing,
+            keepAlive: i.effectiveKeepAlive,
+            paused: rule.paused,
+            hold: this.store.rule(i).hold,
+            holdMonth: this.store.rule(i).holdMonth,
+            stoppedMode: rule.stoppedMode || "KeepCharging",
+            thresholdEnabled: rule.thresholdEnabled,
+            threshold:
+              rule.thresholdUnit === "gib"
+                ? rule.thresholdGiB + " GB"
+                : rule.thresholdPercent + "%",
+            thresholdAction: rule.thresholdAction,
+            scheduleEnabled: rule.scheduleEnabled,
+            start: rule.start,
+            stop: rule.stop,
+            timezone: rule.timezone,
+            decision: d.action || "none",
+            execution: d.action ? "queued" : "none",
+            source: d.source,
+            reason: d.reason,
+            error: i.statusError || i.usage?.error,
+          });
+          if (d.action) {
+            try {
+              const job = this.jobs.enqueue(i, d.action, d.source, {
+                revision: rule.revision,
+                scheduleKey: d.scheduleKey,
+                stoppedMode: rule.stoppedMode || "KeepCharging",
+                ...(d.source === "traffic-recovery"
+                  ? {
+                      holdMonth: rule.holdMonth,
+                      recoveryMonth: zoned(now, "Asia/Shanghai").month,
+                    }
+                  : {}),
+              });
+              results.at(-1).jobId = job.id;
+              results.at(-1).execution = job.status;
+            } catch (e) {
+              results.at(-1).error = errorText(e);
+              results.at(-1).execution = "failed";
+              this.store.progress(i, { reason: errorText(e) });
+            }
+          }
+          const previous = this.store.get(
+            "health",
+            "monitor:" + resourceKey(i),
           );
-        else if (!signature && previous?.error)
-          this.notify.event(
-            "monitor-recovery:" + randomUUID(),
-            "检测恢复",
-            "查询已恢复，按当前规则继续监控",
-            { instance: { name: i.name, region: i.region } },
-          );
-        else if (
-          previous &&
-          previous.status !== i.status &&
-          !i.job &&
-          !signature &&
-          now - Date.parse(rule.lastAction || 0) > 120000
-        )
-          this.notify.event(
-            "status:" + randomUUID(),
-            "实例状态变化",
-            `${previous.status} → ${i.status}`,
-            { instance: { name: i.name, region: i.region } },
-          );
-        this.store.put("health", "monitor:" + resourceKey(i), {
-          status: i.status,
-          error: signature,
-          scheduleToken: rule.scheduleEnabled
-            ? schedule(rule, new Date(now)).token
-            : undefined,
+          const error = i.statusError || i.usage?.error || undefined;
+          const signature = error
+            ? error.replace(/[a-f0-9-]{20,}/gi, "...").slice(0, 100)
+            : "";
+          if (signature && previous?.error !== signature)
+            this.notify.event(
+              "monitor-error:" + randomUUID(),
+              "检测异常",
+              errorText(error).slice(0, 160),
+              { level: "error", instance: { name: i.name, region: i.region } },
+            );
+          else if (!signature && previous?.error)
+            this.notify.event(
+              "monitor-recovery:" + randomUUID(),
+              "检测恢复",
+              "查询已恢复，按当前规则继续监控",
+              { instance: { name: i.name, region: i.region } },
+            );
+          else if (
+            previous &&
+            previous.status !== i.status &&
+            !i.job &&
+            !signature &&
+            now - Date.parse(rule.lastAction || 0) > 120000
+          )
+            this.notify.event(
+              "status:" + randomUUID(),
+              "实例状态变化",
+              `${previous.status} → ${i.status}`,
+              { instance: { name: i.name, region: i.region } },
+            );
+          this.store.put("health", "monitor:" + resourceKey(i), {
+            status: i.status,
+            error: signature,
+            scheduleToken: rule.scheduleEnabled
+              ? schedule(rule, new Date(now)).token
+              : undefined,
+          });
+          const time = schedule(rule, new Date(now));
+          if (
+            time.startPending &&
+            i.status === "Running" &&
+            !rule.hold &&
+            !d.action &&
+            !signature
+          )
+            this.store.progress(i, { lastSchedule: time.key });
         });
-        const time = schedule(rule, new Date(now));
-        if (
-          time.startPending &&
-          i.status === "Running" &&
-          !rule.hold &&
-          !d.action &&
-          !signature
-        )
-          this.store.progress(i, { lastSchedule: time.key });
       }
       if (notificationSelection(this.store.settings()).includes("cycle")) {
         const errors = results.filter((i) => i.error).length;
@@ -352,14 +372,11 @@ export class Engine {
       });
       this.store.put("health", "engine", { at: Date.now(), owner: this.owner });
       // Sampling runs after control decisions and never delays protection jobs.
-      void this.service.captureTraffic().catch((e) => {
-        if (!this.service.closed)
-          this.store.put("health", "traffic-error", {
-            at: Date.now(),
-            error: errorText(e),
-          });
-      });
+      void this.service
+        .captureTraffic()
+        .catch((e) => this.recordError("traffic-error", e));
     } catch (e) {
+      if (this.store.closed) return;
       this.store.audit({
         action: "monitor-cycle",
         category: "monitor",
@@ -387,21 +404,16 @@ export class Engine {
     }
   }
   async reportCycle() {
-    if (!this.hasTargets()) return;
+    if (this.store.closed || this.paused || !this.hasTargets()) return;
     const startedAt = new Date();
     if (this.store.settings().billingEnabled) await this.billing.refresh();
-    const settings = this.store.settings(),
-      now = new Date(),
-      local = zoned(now, settings.timezone);
-    if (
-      !notificationSelection(settings).includes("daily") ||
-      !(
-        clockDue(now, settings.timezone, settings.reportTime) ||
-        (zoned(startedAt, settings.timezone).date === local.date &&
-          clockDue(startedAt, settings.timezone, settings.reportTime))
-      )
-    )
-      return;
+    if (this.store.closed || this.paused) return;
+    const settings = this.store.settings();
+    if (!notificationSelection(settings).includes("daily")) return;
+    const reportDate =
+      clockDueDate(new Date(), settings.timezone, settings.reportTime) ||
+      clockDueDate(startedAt, settings.timezone, settings.reportTime);
+    if (!reportDate) return;
     const items = this.service.instances().items;
     if (!items.length) return;
     const message = dailySummary(
@@ -410,8 +422,8 @@ export class Engine {
       settings.billingEnabled,
     );
     this.notify.event(
-      "report:" + local.date,
-      "Aliyun 实例日报 " + local.date,
+      "report:" + reportDate,
+      "Aliyun 实例日报 " + reportDate,
       message,
       { kind: "report" },
     );

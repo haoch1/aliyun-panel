@@ -25,6 +25,8 @@ export const actions: Record<string, string> = {
   "monitor-cycle": "周期检测",
   "billing-refresh": "账单与余额查询",
   "traffic-query": "每日流量查询",
+  "traffic-recovery": "流量保护恢复",
+  "traffic-recovery-start": "跨月流量恢复开机",
   "notification-queued": "通知入队",
   "notification-sent": "通知发送",
   "notification-retry": "通知发送失败",

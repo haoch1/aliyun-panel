@@ -81,6 +81,24 @@ test("缺失或非法流量不补零，空数据与真实零流量分开", () =>
   }
 });
 
+test("只求流量总数时无需读取日期或排序，缺失的方向不影响另一方向", () => {
+  const rows = [
+    { inBytes: 10, outBytes: null },
+    { inBytes: 20, outBytes: 40 },
+  ].map((row) => ({
+    ...row,
+    get date() {
+      throw new Error("汇总不依赖图表顺序");
+    },
+  }));
+  assert.deepEqual(trafficTotals(rows), {
+    inbound: 30,
+    outbound: null,
+    total: null,
+  });
+  assert.equal(singleDirectionTraffic(rows), null);
+});
+
 test("提示框跟随鼠标，右边缘换到左边，上边缘换到下方，四角和窄屏不越界", () => {
   const size = { width: 190, height: 130 },
     viewport = { width: 1280, height: 800 };

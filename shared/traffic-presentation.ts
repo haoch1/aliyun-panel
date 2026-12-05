@@ -29,15 +29,18 @@ export function trafficBars(rows: TrafficDay[]) {
 }
 
 export function trafficTotals(rows: TrafficDay[]) {
-  const bars = trafficBars(rows);
-  const sum = (field: "inbound" | "outbound" | "total") =>
-    !bars.length || bars.some((row) => row[field] === null)
-      ? null
-      : bars.reduce((total, row) => total + row[field]!, 0);
+  let inbound: number | null = rows.length ? 0 : null;
+  let outbound: number | null = inbound;
+  for (const row of rows) {
+    const received = valid(row.inBytes);
+    const sent = valid(row.outBytes);
+    inbound = inbound === null || received === null ? null : inbound + received;
+    outbound = outbound === null || sent === null ? null : outbound + sent;
+  }
   return {
-    inbound: sum("inbound"),
-    outbound: sum("outbound"),
-    total: sum("total"),
+    inbound,
+    outbound,
+    total: inbound === null || outbound === null ? null : inbound + outbound,
   };
 }
 

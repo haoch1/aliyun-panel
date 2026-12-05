@@ -1,15 +1,24 @@
 import { Form } from "./components/ui/Form";
 import { Input } from "./components/ui/Input";
+import { Checkbox } from "./components/ui/Checkbox";
 import { Table } from "./components/ui/Table";
 import {
   commonRegions,
   regionName,
   type RegionOption,
 } from "../shared/regions";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { sortByName } from "../shared/resource-order";
 import type { Account, Instance } from "../shared/types";
-import { api, ErrorBox, Field, isDemo, target, usePanel } from "./lib";
+import {
+  api,
+  ErrorBox,
+  Field,
+  isAbortError,
+  isDemo,
+  target,
+  usePanel,
+} from "./lib";
 import Select from "./components/ui/Select";
 import { Modal } from "./components/ui/Modal";
 import { PendingButton } from "./components/ui/PendingButton";
@@ -19,6 +28,7 @@ import {
   LoadingTable,
 } from "./components/ui/DataRegion";
 import { LoadingRegion } from "./components/ui/Skeleton";
+
 interface Candidate {
   id: string;
   name: string;
@@ -26,6 +36,7 @@ interface Candidate {
   status: string;
   ip: string[];
 }
+
 export default function ConnectionDialog({
   account,
   instance,
@@ -57,35 +68,51 @@ export default function ConnectionDialog({
     [error, setError] = useState("");
   const [ready, setReady] = useState(!account);
   const [discovering, setDiscovering] = useState(false);
+
   useEffect(() => {
     if (!account) return;
-    let active = true;
-    api("/connections/" + account.id)
+    const controller = new AbortController();
+    setReady(false);
+    setError("");
+    api("/connections/" + account.id, undefined, "GET", {
+      signal: controller.signal,
+    })
       .then((a) => {
-        if (active) {
-          setForm((f) => ({
-            ...f,
-            accessKeyId: a.accessKeyId,
-            site: a.site,
-            region: a.region,
-          }));
-          setReady(true);
-        }
+        if (controller.signal.aborted) return;
+        setForm((f) => ({
+          ...f,
+          accessKeyId: a.accessKeyId,
+          site: a.site,
+          region: a.region,
+        }));
+        setReady(true);
       })
       .catch((e) => {
-        if (active) setError(e.message);
+        if (controller.signal.aborted || isAbortError(e)) return;
+        setError((e as Error).message);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [account?.id]);
-  const displayName = (i: Candidate) =>
-    names[i.region + "|" + i.id] ??
-    (selected.length === 1 &&
-    selected.includes(i.region + "|" + i.id) &&
-    form.name.trim()
-      ? form.name.trim()
-      : i.name);
+
+  const sortedCandidates = useMemo(
+    () => (scan ? sortByName(scan.items) : []),
+    [scan?.items],
+  );
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+
+  const displayName = (i: Candidate) => {
+    const candidateKey = i.region + "|" + i.id;
+    return (
+      names[candidateKey] ??
+      (selected.length === 1 &&
+      selectedSet.has(candidateKey) &&
+      form.name.trim()
+        ? form.name.trim()
+        : i.name)
+    );
+  };
   const set = (key: string, value: string) => {
     setForm({ ...form, [key]: value });
     if (key !== "name") {
@@ -144,7 +171,7 @@ export default function ConnectionDialog({
     setError("");
     try {
       const targets = scan.items
-        .filter((i) => selected.includes(i.region + "|" + i.id))
+        .filter((i) => selectedSet.has(i.region + "|" + i.id))
         .map((i) => ({
           region: i.region,
           id: i.id,
@@ -176,9 +203,7 @@ export default function ConnectionDialog({
     >
       <DataRegion pending={!ready && !error} placeholder={<LoadingForm />}>
         {!ready ? (
-          <>
-            <ErrorBox error={error} />
-          </>
+          <ErrorBox error={error} />
         ) : (
           <Form className="form-stack connection-form" onSubmit={submit}>
             {isDemo() && (
@@ -312,9 +337,12 @@ export default function ConnectionDialog({
                     <thead>
                       <tr>
                         <th>
-                          <Input
+                          <Checkbox
                             aria-label="选择全部发现实例"
-                            type="checkbox"
+                            indeterminate={
+                              selected.length > 0 &&
+                              selected.length < scan.items.length
+                            }
                             checked={
                               !!scan.items.length &&
                               selected.length === scan.items.length
@@ -335,20 +363,21 @@ export default function ConnectionDialog({
                       </tr>
                     </thead>
                     <tbody>
-                      {sortByName(scan.items).map((i) => {
-                        const key = i.region + "|" + i.id;
+                      {sortedCandidates.map((i) => {
+                        const candidateKey = i.region + "|" + i.id;
                         return (
-                          <tr key={key}>
+                          <tr key={candidateKey}>
                             <td>
-                              <Input
+                              <Checkbox
                                 aria-label={"选择 " + i.name}
-                                type="checkbox"
-                                checked={selected.includes(key)}
+                                checked={selectedSet.has(candidateKey)}
                                 onChange={(e) =>
-                                  setSelected(
+                                  setSelected((prev) =>
                                     e.target.checked
-                                      ? [...selected, key]
-                                      : selected.filter((x) => x !== key),
+                                      ? prev.includes(candidateKey)
+                                        ? prev
+                                        : [...prev, candidateKey]
+                                      : prev.filter((x) => x !== candidateKey),
                                   )
                                 }
                               />
@@ -360,7 +389,10 @@ export default function ConnectionDialog({
                                 maxLength={80}
                                 disabled={busy}
                                 onChange={(e) =>
-                                  setNames({ ...names, [key]: e.target.value })
+                                  setNames({
+                                    ...names,
+                                    [candidateKey]: e.target.value,
+                                  })
                                 }
                               />
                               <div className="subline mono">{i.id}</div>

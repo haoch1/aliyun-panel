@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { mapLimit } from "./service.mjs";
 import { errorText } from "./aliyun.mjs";
@@ -6,6 +7,14 @@ import { resourceKey } from "./store.mjs";
 import * as V from "./validation.mjs";
 export function registerConnections(route, { store, gateway, service, jobs }) {
   const scans = new Map();
+  let discovering = 0;
+  const forget = (token) => {
+    clearTimeout(scans.get(token)?.timer);
+    scans.delete(token);
+  };
+  store.onClose.add(() => {
+    for (const token of scans.keys()) forget(token);
+  });
   route("post", "/api/connections/regions", async (req, res) => {
     const data = z
       .object({
@@ -17,30 +26,25 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
       .parse(req.body);
     const a = {
       id: "region-options:" + randomUUID(),
+      temporary: true,
       site: data.site,
       credentials: {
         accessKeyId: data.accessKeyId,
         accessKeySecret: data.accessKeySecret,
       },
     };
-    try {
-      // No credentials or temporary SDK clients persist after this read.
-      const items = await gateway.regions(a);
-      res.json({
-        items: items.map((r) => ({
-          regionId: r.regionId,
-          localName: r.localName,
-        })),
-      });
-    } finally {
-      for (const key of gateway.clients.keys())
-        if (JSON.parse(key)[1] === a.id) gateway.clients.delete(key);
-    }
+    const items = await gateway.regions(a);
+    res.json({
+      items: items.map((r) => ({
+        regionId: r.regionId,
+        localName: r.localName,
+      })),
+    });
   });
   route("post", "/api/connections/discover", async (req, res) => {
     for (const [id, scan] of scans)
-      if (scan.until < Date.now()) scans.delete(id);
-    if (scans.size >= 10) throw new Error("发现请求过多，请稍后重试");
+      if (scan.until <= Date.now()) forget(id);
+    if (discovering + scans.size >= 10) throw new Error("发现请求过多，请稍后重试");
     const data = z
       .object({
         name: z.string().trim().min(1, "实例名称必填").max(80),
@@ -56,10 +60,10 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
       })
       .strict()
       .parse(req.body);
-    const identity = await gateway.identity(data),
-      token = randomUUID();
+    const token = randomUUID();
     const a = {
       id: "scan:" + token,
+      temporary: true,
       name: data.name || "接入实例",
       site: data.site,
       credentials: {
@@ -68,8 +72,10 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
       },
     };
     const errors = [];
-    let items, availableRegions;
+    let identity, items, availableRegions;
+    discovering++;
     try {
+      identity = await gateway.identity(data);
       availableRegions = await gateway.regions(a);
       if (
         data.region &&
@@ -107,20 +113,21 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
         })
       ).flat();
     } finally {
-      for (const key of gateway.clients.keys())
-        if (JSON.parse(key)[1] === a.id) gateway.clients.delete(key);
-      for (const key of gateway.cache.keys())
-        if (key.includes(a.id)) gateway.cache.delete(key);
+      discovering--;
     }
+    if (store.closed || res.destroyed) return res.end();
     if (!items.length && !errors.length)
       throw new Error("未找到ECS 实例，请核对地域、实例 ID 和 AccessKey 权限");
-    scans.set(token, {
-      data,
-      identity,
-      items,
-      until: Date.now() + 600000,
-      session: req.panelSession.hash,
-    });
+    if (items.length) {
+      scans.set(token, {
+        data,
+        identity,
+        items,
+        until: Date.now() + 600000,
+        timer: setTimeout(() => forget(token), 600000).unref(),
+        session: req.panelSession.hash,
+      });
+    }
     // Only cloud metadata is returned; credentials stay in server memory until import.
     res.json({
       token,
@@ -161,7 +168,7 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
     const scan = scans.get(v.token);
     if (
       !scan ||
-      scan.until < Date.now() ||
+      scan.until <= Date.now() ||
       scan.session !== req.panelSession.hash
     )
       throw new Error("发现结果已过期，请重新发现");
@@ -179,9 +186,10 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
     )
       throw new Error("发现多台实例，请分别确认每台实例的名称");
     const existing = store.accounts().find((meta) => {
+      if (meta.site !== data.site) return false;
+      if (meta.accessKeyId && meta.accessKeyId !== data.accessKeyId) return false;
       const a = store.account(meta.id);
       return (
-        a.site === data.site &&
         a.credentials.accessKeyId === data.accessKeyId &&
         a.credentials.accessKeySecret === data.accessKeySecret
       );
@@ -205,41 +213,44 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
       (t) =>
         !existingTargets.some((x) => x.id === t.id && x.region === t.region),
     );
-    const saved = store.saveAccount(
-      {
-        ...existing,
-        ...identity,
-        name: existing?.name || "阿里云账号 · " + identity.cloudAccountId,
-        site: data.site,
-        region: v.targets[0].region,
-        accessKeyId: data.accessKeyId,
-        keyTail: data.accessKeyId.slice(-4),
-        monitors: [...existingTargets, ...added],
-      },
-      { accessKeyId: data.accessKeyId, accessKeySecret: data.accessKeySecret },
-      existing?.id,
-    );
-    for (const t of added)
-      store.saveRule({ ...t, accountId: saved.id }, { keepAlive: v.keepAlive });
-    scans.delete(v.token);
-    gateway.invalidate();
-    await service.refresh({ accountId: saved.id });
-    await service.captureTraffic({ accountId: saved.id });
-    store.audit({
-      account: saved.id,
-      action: "monitor-add",
-      detail: `已添加 ${added.length} 台已有ECS 实例`,
-      context: {
-        accountName: saved.name,
-        site: data.site,
-        monitors: added,
-        keepAlive: v.keepAlive,
-      },
+    const accountId = store.transaction(() => {
+      const saved = store.saveAccount(
+        {
+          ...existing,
+          ...identity,
+          name: existing?.name || "阿里云账号 · " + identity.cloudAccountId,
+          site: data.site,
+          region: v.targets[0].region,
+          accessKeyId: data.accessKeyId,
+          keyTail: data.accessKeyId.slice(-4),
+          monitors: [...existingTargets, ...added],
+        },
+        { accessKeyId: data.accessKeyId, accessKeySecret: data.accessKeySecret },
+        existing?.id,
+      );
+      for (const t of added)
+        store.saveRule({ ...t, accountId: saved.id }, { keepAlive: v.keepAlive });
+      store.audit({
+        account: saved.id,
+        action: "monitor-add",
+        detail: `已添加 ${added.length} 台已有ECS 实例`,
+        context: {
+          accountName: saved.name,
+          site: data.site,
+          monitors: added,
+          keepAlive: v.keepAlive,
+        },
+      });
+      return saved.id;
     });
+    forget(v.token);
+    gateway.invalidate();
+    await service.refresh({ accountId });
+    await service.captureTraffic({ accountId });
     res.json({
       added: added.length,
       existing: targets.length - added.length,
-      accountId: saved.id,
+      accountId,
     });
   });
   route("get", "/api/connections/:id", (req, res) => {
@@ -287,42 +298,45 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
     if (identity.cloudAccountId !== old.cloudAccountId)
       throw new Error("新凭证属于另一账号，请通过添加实例重新接入");
     const { credentials, ...meta } = old;
-    store.saveAccount(
-      {
-        ...meta,
-        ...identity,
-        name: data.name,
-        site: data.site,
-        region: data.region,
-        monitors,
-        accessKeyId: data.accessKeyId,
-        keyTail: data.accessKeyId.slice(-4),
-      },
-      { accessKeyId: data.accessKeyId, accessKeySecret: data.accessKeySecret },
-      old.id,
-    );
-    if (
-      old.site !== data.site ||
-      credentials.accessKeyId !== data.accessKeyId ||
-      credentials.accessKeySecret !== data.accessKeySecret
-    )
-      for (const b of store
-        .list("billing")
-        .filter((b) => b.accountId === old.id))
-        store.remove("billing", JSON.stringify([old.id, b.cycle]));
+    store.transaction(() => {
+      // Discovery or monitor removal can change this account during validation.
+      if (!isDeepStrictEqual(store.account(old.id), old))
+        throw Object.assign(new Error("接入信息已变更，请刷新后重试"), { status: 409 });
+      store.saveAccount(
+        {
+          ...meta,
+          ...identity,
+          name: data.name,
+          site: data.site,
+          region: data.region,
+          monitors,
+          accessKeyId: data.accessKeyId,
+          keyTail: data.accessKeyId.slice(-4),
+        },
+        { accessKeyId: data.accessKeyId, accessKeySecret: data.accessKeySecret },
+        old.id,
+      );
+      if (
+        old.site !== data.site ||
+        credentials.accessKeyId !== data.accessKeyId ||
+        credentials.accessKeySecret !== data.accessKeySecret
+      )
+        for (const b of store.list("billing").filter((b) => b.accountId === old.id))
+          store.remove("billing", JSON.stringify([old.id, b.cycle]));
+      store.audit({
+        account: old.id,
+        action: "connection-update",
+        context: {
+          accountName: data.name,
+          site: data.site,
+          monitors,
+          instanceName: instance?.name,
+        },
+        detail: "接入凭证及账单站点已更新",
+      });
+    });
     gateway.invalidate();
     await service.refresh({ accountId: old.id });
-    store.audit({
-      account: old.id,
-      action: "connection-update",
-      context: {
-        accountName: data.name,
-        site: data.site,
-        monitors,
-        instanceName: instance?.name,
-      },
-      detail: "接入凭证及账单站点已更新",
-    });
     res.json({ ok: true });
   });
   route("delete", "/api/monitors", async (req, res) => {
@@ -340,23 +354,29 @@ export function registerConnections(route, { store, gateway, service, jobs }) {
         .items.map((i) => ({ region: i.region, id: i.id }));
     if (!all.some((x) => x.id === t.id && x.region === t.region))
       throw new Error("此实例未接入监控");
-    service.history.close(t);
-    const monitors = all.filter((x) => x.id !== t.id || x.region !== t.region);
-    if (monitors.length)
-      store.saveAccount({ ...meta, monitors }, credentials, a.id);
-    else store.deleteAccount(a.id);
-    for (const s of store.list("scope").filter((s) => s.accountId === a.id))
-      store.put("scope", JSON.stringify([s.accountId, s.region]), {
-        ...s,
-        items: s.items.filter((i) => i.id !== t.id || i.region !== t.region),
+    store.transaction(() => {
+      service.history.close(t);
+      const monitors = all.filter((x) => x.id !== t.id || x.region !== t.region);
+      if (monitors.length) {
+        store.saveAccount({ ...meta, monitors }, credentials, a.id);
+        const key = JSON.stringify([a.id, t.region]);
+        const scope = store.get("scope", key);
+        if (scope) {
+          if (scope.usage) delete scope.usage[t.id];
+          store.put("scope", key, {
+            ...scope,
+            items: scope.items.filter((i) => i.id !== t.id),
+          });
+        }
+      } else store.deleteAccount(a.id);
+      store.remove("rule", resourceKey(t));
+      store.audit({
+        account: a.id,
+        action: "monitor-remove",
+        context: { accountName: a.name, region: t.region },
+        target: t.id,
+        detail: "仅移除本地监控，云端实例保持原状",
       });
-    store.remove("rule", resourceKey(t));
-    store.audit({
-      account: a.id,
-      action: "monitor-remove",
-      context: { accountName: a.name, region: t.region },
-      target: t.id,
-      detail: "仅移除本地监控，云端实例保持原状",
     });
     res.json({ ok: true });
   });

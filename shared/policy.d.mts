@@ -9,6 +9,11 @@ export function clockDue(
   timezone: string,
   clock: string,
 ): boolean;
+export function clockDueDate(
+  now: Date | number,
+  timezone: string,
+  clock: string,
+): string | undefined;
 export function thresholdTransition(
   previous: any,
   rule: Rule,
@@ -47,6 +52,7 @@ export function decide(
   source?: string;
   notify?: boolean;
   latch?: boolean;
+  releaseTraffic?: boolean;
   scheduleKey?: string;
 };
 export function nextSchedule(rule: Rule, now: Date): Instance["schedule"];

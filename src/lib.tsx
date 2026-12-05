@@ -10,6 +10,7 @@ import {
   cloneElement,
   isValidElement,
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useState,
@@ -34,18 +35,37 @@ export const setCsrf = (v: string) => {
   }
   csrf = v;
 };
+export function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (typeof error === "object" &&
+      error !== null &&
+      "name" in error &&
+      (error as { name?: unknown }).name === "AbortError")
+  );
+}
 export async function api<T = any>(
   path: string,
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
+  options?: { signal?: AbortSignal },
 ): Promise<T> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
   if (isDemo()) {
     const { demoApi } = await import("./demo");
-    return demoApi(path, body, method);
+    const result = await demoApi(path, body, method);
+    if (signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    return result;
   }
   const r = await fetch("/api" + path, {
     method,
     credentials: "same-origin",
+    signal,
     headers: {
       ...(body === undefined ? {} : { "content-type": "application/json" }),
       ...(["GET", "HEAD"].includes(method) ? {} : { "x-csrf-token": csrf }),
@@ -61,6 +81,7 @@ export async function api<T = any>(
   }
   return value;
 }
+const noopSubscribe = () => () => {};
 export function useData<T>(
   path: string | null,
   revision: number | string = 0,
@@ -68,22 +89,31 @@ export function useData<T>(
   scope = "",
   initialData?: T,
 ) {
-  const cacheKey = (isDemo() ? "demo:" : "real:") + path + scope;
+  const cacheKey = path ? (isDemo() ? "demo:" : "real:") + path + scope : "";
   const epoch = queryCache.version;
-  const cached = useSyncExternalStore(
-    (listener) => queryCache.subscribe(cacheKey, listener),
-    () => (cache ? queryCache.get<T>(cacheKey) : undefined),
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      path && cache
+        ? queryCache.subscribe(cacheKey, listener)
+        : noopSubscribe(),
+    [path, cache, cacheKey],
   );
+  const getSnapshot = useCallback(
+    () => (path && cache ? queryCache.get<T>(cacheKey) : undefined),
+    [path, cache, cacheKey],
+  );
+  const cached = useSyncExternalStore(subscribe, getSnapshot);
   const [state, setState] = useState(() => ({
     path: cacheKey,
     epoch,
-    data: cache ? queryCache.get<T>(cacheKey) : undefined,
+    data: path && cache ? queryCache.get<T>(cacheKey) : undefined,
     error: "",
     loading: Boolean(path),
   }));
   useEffect(() => {
     if (!path) return;
     let active = true;
+    const controller = cache ? undefined : new AbortController();
     setState((old) => ({
       path: cacheKey,
       epoch,
@@ -98,10 +128,10 @@ export function useData<T>(
     }));
     const request = cache
       ? queryCache.request<T>(cacheKey, () => api<T>(path), revision)
-      : api<T>(path);
+      : api<T>(path, undefined, "GET", { signal: controller!.signal });
     request
       .then((d) => {
-        if (active && epoch === queryCache.version) {
+        if (active && !controller?.signal.aborted && epoch === queryCache.version) {
           setState({
             path: cacheKey,
             epoch,
@@ -112,11 +142,17 @@ export function useData<T>(
         }
       })
       .catch((e) => {
-        if (active && epoch === queryCache.version)
+        if (
+          active &&
+          !controller?.signal.aborted &&
+          !isAbortError(e) &&
+          epoch === queryCache.version
+        )
           setState((old) => ({ ...old, error: e.message, loading: false }));
       });
     return () => {
       active = false;
+      controller?.abort();
     };
   }, [path, revision, cache, cacheKey, epoch]);
   const matches = state.path === cacheKey && state.epoch === epoch;
@@ -276,15 +312,24 @@ export function Switch({
 export function InstanceSelect({
   value,
   onChange,
+  id,
+  disabled,
+  "aria-describedby": describedBy,
 }: {
   value: string;
   onChange: (v: string) => void;
+  id?: string;
+  disabled?: boolean;
+  "aria-describedby"?: string;
 }) {
   const { snapshot } = usePanel();
   return (
     <Select
+      id={id}
       aria-label="选择实例"
+      aria-describedby={describedBy}
       searchable
+      disabled={disabled}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     >
@@ -306,8 +351,10 @@ export function useInstance() {
     value: p.selected || "",
   });
   const chosen = choice.external === p.selected ? choice.value : p.selected;
-  const setValue = (value: string) =>
-    setChoice({ external: p.selected, value });
+  const setValue = useCallback(
+    (value: string) => setChoice({ external: p.selected, value }),
+    [p.selected],
+  );
   const instance =
     p.snapshot.items.find((i) => key(i) === chosen) || p.snapshot.items[0];
   const value = instance ? key(instance) : "";

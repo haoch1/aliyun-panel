@@ -1,6 +1,7 @@
 /* Shared login layout: keep this file identical in both panels. */
 .auth-page,
-.auth-wrap {
+.auth-wrap,
+.auth-shell {
   min-height: 100dvh;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -13,9 +14,9 @@
   min-width: 0;
   padding: 32px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--surface);
-  box-shadow: 0 4px 24px #00000005;
+  box-shadow: var(--shadow-card);
   display: grid;
   gap: 20px;
 }
@@ -25,8 +26,8 @@
   gap: 9px;
 }
 .auth-brand strong {
-  font-size: 17px;
-  font-weight: var(--weight-bold);
+  font-size: var(--font-dialog);
+  font-weight: var(--weight-semibold);
   letter-spacing: -0.4px;
 }
 .auth-card h1 {
@@ -36,7 +37,7 @@
 }
 .auth-card form {
   display: grid;
-  gap: 18px;
+  gap: 16px;
 }
 .auth-card .field {
   display: grid;
@@ -44,10 +45,8 @@
   margin: 0;
 }
 .auth-card .full,
-.auth-card > .theme-control {
+.auth-card > .theme-switcher {
   width: 100%;
-}
-.auth-card > .theme-control {
   margin: 0;
 }
 .auth-card .demo-entry {
@@ -65,7 +64,8 @@
 }
 @media (max-width: 600px) {
   .auth-page,
-  .auth-wrap {
+  .auth-wrap,
+  .auth-shell {
     padding: 20px;
   }
   .auth-card {

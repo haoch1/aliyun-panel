@@ -12,20 +12,18 @@ import { ActionMenu } from "./components/ui/ActionMenu";
 import { InventoryTrafficHeading } from "./components/ui/InventoryTrafficHeading";
 import { CopyText } from "./components/ui/CopyText";
 import { Server, Plus, Pencil, ShieldCheck, Clock3, Trash2 } from "lucide-react";
-import ConnectionDialog from "./Connections";
-import Billing, { money } from "./Billing";
-import { Traffic } from "./Resources";
 import Select from "./components/ui/Select";
 import TimePicker from "./components/ui/TimePicker";
 import TimezoneSelect from "./components/ui/TimezoneSelect";
-import { useMemo, useState } from "react";
 import {
-  Activity,
-  Play,
-  RefreshCw,
-  Settings as SettingsIcon,
-  Square,
-} from "lucide-react";
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useState,
+} from "react";
+import { Activity, Play, RefreshCw, Square } from "lucide-react";
 import type { Instance, Rule } from "../shared/types";
 import {
   api,
@@ -39,16 +37,29 @@ import {
   target,
   usePanel,
 } from "./lib";
+import { money } from "./lib/format";
 import { Modal } from "./components/ui/Modal";
 import { PendingButton } from "./components/ui/PendingButton";
 import { RefreshButton } from "./components/ui/RefreshButton";
-import { DataRegion, Skeleton } from "./components/ui/DataRegion";
+import {
+  DataRegion,
+  LoadingForm,
+  PageLoading,
+  Skeleton,
+} from "./components/ui/DataRegion";
+import { LoadingRegion } from "./components/ui/Skeleton";
 import { TableLoading } from "./components/ui/TableLoading";
 import { useTraffic } from "./traffic-data";
 import {
   singleDirectionTraffic,
   trafficRange,
 } from "../shared/traffic-presentation";
+
+const ConnectionDialog = lazy(() => import("./Connections"));
+const BillingView = lazy(() => import("./Billing"));
+const TrafficView = lazy(() =>
+  import("./Resources").then((module) => ({ default: module.Traffic })),
+);
 
 const statuses: Record<string, string> = {
   Running: "运行中",
@@ -84,19 +95,45 @@ export default function Instances() {
     kind: "traffic" | "billing";
     instance: Instance;
   }>();
+  const deferredSearch = useDeferredValue(search);
   const items = useMemo(
     () =>
       p.snapshot.items.filter(
         (i) =>
-          matchesInstanceSearch(i, search) &&
+          matchesInstanceSearch(i, deferredSearch) &&
           (status === "all" || i.status === status),
       ),
-    [p.snapshot.items, search, status],
+    [p.snapshot.items, deferredSearch, status],
   );
-  const selected = items.filter((i) => chosen.includes(key(i)));
-  const running = items.filter((i) => i.status === "Running").length,
-    stopped = items.filter((i) => i.status === "Stopped").length,
-    alive = items.filter((i) => i.effectiveKeepAlive).length;
+  const chosenSet = useMemo(() => new Set(chosen), [chosen]);
+  const { selected, running, stopped, alive } = useMemo(() => {
+    const visibleSelected: Instance[] = [];
+    let runningCount = 0;
+    let stoppedCount = 0;
+    let aliveCount = 0;
+    for (const item of items) {
+      if (chosenSet.has(key(item))) visibleSelected.push(item);
+      if (item.status === "Running") runningCount++;
+      else if (item.status === "Stopped") stoppedCount++;
+      if (item.effectiveKeepAlive) aliveCount++;
+    }
+    return {
+      selected: visibleSelected,
+      running: runningCount,
+      stopped: stoppedCount,
+      alive: aliveCount,
+    };
+  }, [items, chosenSet]);
+  const accountSiteById = useMemo(
+    () => new Map(p.accounts.map((a) => [a.id, a.site])),
+    [p.accounts],
+  );
+  const copyToast = useCallback(
+    (message: string, type?: string) => p.notice(message, type === "error"),
+    [p.notice],
+  );
+  const allVisibleSelected =
+    items.length > 0 && selected.length === items.length;
   const loadingInventory =
     !p.snapshot.items.length && (p.loading || p.snapshot.refreshing);
   const countsPending =
@@ -186,64 +223,61 @@ export default function Instances() {
         <ErrorBox error={p.snapshot.errors.join("；")} />
       )}
       <TablePanel>
-        <div className="toolbar instances-toolbar table-toolbar">
-          <SearchInput
-            value={search}
-            onChange={setSearch}
-            placeholder="搜索名称、IP、地域…"
-          />
-          <Select
-            aria-label="实例状态"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="all">全部状态</option>
-            <option value="Running">运行中</option>
-            <option value="Stopped">已停止</option>
-            <option value="Starting">启动中</option>
-            <option value="Stopping">停止中</option>
-          </Select>
-          <label className="inventory-select-all">
-            <Checkbox
-              aria-label="选择所有筛选结果"
-              indeterminate={
-                selected.length > 0 && selected.length < items.length
-              }
-              checked={
-                items.length > 0 && items.every((i) => chosen.includes(key(i)))
-              }
-              onChange={(e) =>
-                setChosen(e.target.checked ? items.map(key) : [])
-              }
+        <div className="toolbar table-toolbar instances-toolbar">
+          <div className="toolbar-actions">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="搜索名称、IP、地域…"
             />
-            <span>全选</span>
-          </label>
-          {(search || status !== "all") && (
-            <Button
-              variant="ghost"
-              size="small"
-              onClick={() => {
-                setSearch("");
-                setStatus("all");
-              }}
+            <Select
+              aria-label="实例状态"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
             >
-              重置筛选
-            </Button>
-          )}
+              <option value="all">全部状态</option>
+              <option value="Running">运行中</option>
+              <option value="Stopped">已停止</option>
+              <option value="Starting">启动中</option>
+              <option value="Stopping">停止中</option>
+            </Select>
+            <label className="inventory-select-all">
+              <Checkbox
+                aria-label="选择所有筛选结果"
+                indeterminate={
+                  selected.length > 0 && selected.length < items.length
+                }
+                checked={allVisibleSelected}
+                onChange={(e) =>
+                  setChosen(e.target.checked ? items.map(key) : [])
+                }
+              />
+              <span>全选</span>
+            </label>
+            {(search || status !== "all") && (
+              <Button
+                variant="ghost"
+                size="small"
+                onClick={() => {
+                  setSearch("");
+                  setStatus("all");
+                }}
+              >
+                重置筛选
+              </Button>
+            )}
+          </div>
           {selected.length > 0 && (
             <div className="row selection-actions">
               <span className="muted">已选 {selected.length} 台</span>
-              {["start", "stop"].map((action) => (
+              {(["start", "stop"] as const).map((action) => (
                 <button
+                  type="button"
                   className="button small"
                   key={action}
                   onClick={() => setOperation({ items: selected, action })}
                 >
-                  {action === "start"
-                    ? "批量开机"
-                    : action === "stop"
-                      ? "批量关机"
-                      : "批量重启"}
+                  {action === "start" ? "批量开机" : "批量关机"}
                 </button>
               ))}
             </div>
@@ -265,10 +299,7 @@ export default function Instances() {
                         selected.length > 0 && selected.length < items.length
                       }
                       aria-label="选择全部实例"
-                      checked={
-                        items.length > 0 &&
-                        items.every((i) => chosen.includes(key(i)))
-                      }
+                      checked={allVisibleSelected}
                       onChange={(e) =>
                         setChosen(e.target.checked ? items.map(key) : [])
                       }
@@ -280,7 +311,7 @@ export default function Instances() {
                 <th>公网 IP</th>
                 <th>本月流量</th>
                 <th className="keep-column">
-                  <Activity size={14} />
+                  <Activity size={14} aria-hidden="true" />
                   保活
                 </th>
                 <th className="automation-column">流量保护</th>
@@ -306,223 +337,257 @@ export default function Instances() {
                   ]}
                 />
               )}
-              {items.map((i) => (
-                <tr
-                  key={key(i)}
-                  data-selected={chosen.includes(key(i)) || undefined}
-                >
-                  <td>
-                    <label className="selection-box">
-                      <Input
-                        type="checkbox"
-                        aria-label={"选择 " + i.name}
-                        checked={chosen.includes(key(i))}
-                        onChange={(e) =>
-                          setChosen((v) =>
-                            e.target.checked
-                              ? [...v, key(i)]
-                              : v.filter((x) => x !== key(i)),
-                          )
+              {items.map((i) => {
+                const itemKey = key(i);
+                const isSelected = chosenSet.has(itemKey);
+                return (
+                  <tr
+                    key={itemKey}
+                    data-selected={isSelected || undefined}
+                  >
+                    <td data-column="select">
+                      <label className="selection-box">
+                        <Checkbox
+                          aria-label={"选择 " + i.name}
+                          checked={isSelected}
+                          onChange={(e) =>
+                            setChosen((v) =>
+                              e.target.checked
+                                ? v.includes(itemKey)
+                                  ? v
+                                  : [...v, itemKey]
+                                : v.filter((x) => x !== itemKey),
+                            )
+                          }
+                        />
+                      </label>
+                    </td>
+                    <td data-column="instance" data-label="实例">
+                      <strong title={i.name}>{i.name}</strong>
+                      <div className="subline" title={i.region}>
+                        {regionName(i.region)}
+                      </div>
+                    </td>
+                    <td data-column="status" data-label="状态">
+                      <DataRegion
+                        inline
+                        pending={
+                          p.snapshot.refreshing && i.status === "Unknown"
+                        }
+                        placeholder={<Skeleton />}
+                      >
+                        <span
+                          className={
+                            "status " +
+                            (i.status === "Running"
+                              ? "running"
+                              : i.status === "Stopped"
+                                ? "stopped"
+                                : "")
+                          }
+                        >
+                          {statuses[i.status] || i.status}
+                        </span>
+                      </DataRegion>
+                      {i.job && (
+                        <div className="subline">
+                          {i.job.status === "attention"
+                            ? "需核对"
+                            : "操作处理中"}
+                        </div>
+                      )}
+                    </td>
+                    <td data-column="ip" data-label="公网 IP" className="mono">
+                      <DataRegion
+                        pending={
+                          p.snapshot.refreshing &&
+                          i.status === "Unknown" &&
+                          !i.ip.length
+                        }
+                        placeholder={<Skeleton />}
+                      >
+                        {i.ip.length
+                          ? i.ip.map((ip) => (
+                              <div
+                                key={ip}
+                                className={
+                                  ip.includes(":") ? undefined : "ipv4-address"
+                                }
+                              >
+                                <CopyText text={ip} toast={copyToast} />
+                              </div>
+                            ))
+                          : "—"}
+                      </DataRegion>
+                    </td>
+                    <td data-column="traffic" data-label="本月流量">
+                      <MonthlyTraffic
+                        instance={i}
+                        revision={trafficRevision}
+                        onClick={() =>
+                          setDetail({ kind: "traffic", instance: i })
                         }
                       />
-                    </label>
-                  </td>
-                  <td data-label="实例">
-                    <strong title={i.name}>{i.name}</strong>
-                    <div className="subline" title={i.region}>
-                      {regionName(i.region)}
-                    </div>
-                  </td>
-                  <td data-label="状态">
-                    <DataRegion
-                      inline
-                      pending={p.snapshot.refreshing && i.status === "Unknown"}
-                      placeholder={<Skeleton />}
+                    </td>
+                    <td
+                      data-column="keepalive"
+                      data-label="保活"
+                      className="keep-column"
                     >
-                      <span
-                        className={
-                          "status " +
-                          (i.status === "Running"
-                            ? "running"
-                            : i.status === "Stopped"
-                              ? "stopped"
-                              : "")
-                        }
-                      >
-                        {statuses[i.status] || i.status}
-                      </span>
-                    </DataRegion>
-                    {i.job && (
-                      <div className="subline">
-                        {i.job.status === "attention" ? "需核对" : "操作处理中"}
-                      </div>
-                    )}
-                  </td>
-                  <td data-label="公网 IP" className="mono">
-                    <DataRegion
-                      inline
-                      pending={
-                        p.snapshot.refreshing &&
-                        i.status === "Unknown" &&
-                        !i.ip.length
-                      }
-                      placeholder={<Skeleton />}
-                    >
-                      {i.ip.length
-                        ? i.ip.map((ip) => (
-                            <div
-                              key={ip}
-                              className={
-                                ip.includes(":") ? undefined : "ipv4-address"
-                              }
-                            >
-                              <CopyText
-                                text={ip}
-                                toast={(message, type) =>
-                                  p.notice(message, type === "error")
-                                }
-                              />
-                            </div>
-                          ))
-                        : "—"}
-                    </DataRegion>
-                  </td>
-                  <td data-label="本月流量">
-                    <MonthlyTraffic
-                      instance={i}
-                      revision={trafficRevision}
-                      onClick={() =>
-                        setDetail({ kind: "traffic", instance: i })
-                      }
-                    />
-                  </td>
-                  <td data-label="保活" className="keep-column">
-                    <div className="row">
                       <Switch
                         checked={i.effectiveKeepAlive}
                         onChange={(v) => toggle(i, v)}
                         label={i.name + " 保活"}
                       />
-                      <span>{i.effectiveKeepAlive ? "开启" : "关闭"}</span>
-                    </div>
-                  </td>
-                  <td data-label="流量保护" className="automation-column">
-                    <ProtectionState
-                      instance={i}
-                      kind="traffic"
-                      onEdit={(kind) => setEditing({ instance: i, kind })}
-                    />
-                  </td>
-                  <td data-label="定时关机" className="automation-column">
-                    <ProtectionState
-                      instance={i}
-                      kind="schedule"
-                      onEdit={(kind) => setEditing({ instance: i, kind })}
-                    />
-                  </td>
-                  <td data-label="本月费用" className="instance-fee">
-                    <button
-                      className="fee-trigger"
-                      aria-label={i.name + " 账单与余额"}
-                      onClick={() =>
-                        setDetail({ kind: "billing", instance: i })
-                      }
+                    </td>
+                    <td
+                      data-column="traffic-protection"
+                      data-label="流量保护"
+                      className="automation-column"
                     >
-                      <DataRegion
-                        inline
-                        pending={!i.billing && p.snapshot.refreshing}
-                        placeholder={<Skeleton />}
-                      >
-                        {money(
-                          i.billing?.amount,
-                          i.billing?.currency ||
-                            (p.accounts.find((a) => a.id === i.accountId)
-                              ?.site === "international"
-                              ? "USD"
-                              : "CNY"),
-                        )}
-                      </DataRegion>
-                    </button>
-                    {i.billing?.stale && <div className="subline">待刷新</div>}
-                  </td>
-                  <td data-label="操作">
-                    <ActionMenu label={i.name}>
-                      <div className="menu-power-actions">
-                        <button
-                          role="menuitem"
-                          disabled={!!i.job || i.status !== "Stopped"}
-                          onClick={() =>
-                            setOperation({ items: [i], action: "start" })
-                          }
-                        >
-                          <Play />
-                          <span>启动</span>
-                        </button>
-                        <button
-                          role="menuitem"
-                          disabled={!!i.job || i.status !== "Running"}
-                          onClick={() =>
-                            setOperation({ items: [i], action: "stop" })
-                          }
-                        >
-                          <Square />
-                          <span>停止</span>
-                        </button>
-                      </div>
-                      <hr />
+                      <ProtectionState
+                        instance={i}
+                        kind="traffic"
+                        onEdit={(kind) => setEditing({ instance: i, kind })}
+                      />
+                    </td>
+                    <td
+                      data-column="schedule"
+                      data-label="定时关机"
+                      className="automation-column"
+                    >
+                      <ProtectionState
+                        instance={i}
+                        kind="schedule"
+                        onEdit={(kind) => setEditing({ instance: i, kind })}
+                      />
+                    </td>
+                    <td
+                      data-column="billing"
+                      data-label="本月费用"
+                      className="instance-fee"
+                    >
                       <button
-                        role="menuitem"
+                        type="button"
+                        className="fee-trigger"
+                        aria-label={i.name + " 账单与余额"}
                         onClick={() =>
-                          setEditing({ instance: i, kind: "traffic" })
+                          setDetail({ kind: "billing", instance: i })
                         }
                       >
-                        <ShieldCheck />
-                        <span>流量保护</span>
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() =>
-                          setEditing({ instance: i, kind: "schedule" })
-                        }
-                      >
-                        <Clock3 />
-                        <span>定时关机</span>
-                      </button>
-                      <button role="menuitem" onClick={() => setConnection(i)}>
-                        <Pencil />
-                        <span>编辑实例</span>
-                      </button>
-                      {i.job?.status === "attention" && (
-                        <button
-                          role="menuitem"
-                          onClick={async () => {
-                            try {
-                              await api("/jobs/" + i.job!.id + "/recheck", {});
-                              p.refresh();
-                              p.notice("已重新核对状态");
-                            } catch (e) {
-                              p.notice((e as Error).message, true);
-                            }
-                          }}
+                        <DataRegion
+                          inline
+                          pending={!i.billing && p.snapshot.refreshing}
+                          placeholder={<Skeleton />}
                         >
-                          <RefreshCw />
-                          <span>核对操作状态</span>
-                        </button>
+                          {money(
+                            i.billing?.amount,
+                            i.billing?.currency ||
+                              (accountSiteById.get(i.accountId) ===
+                              "international"
+                                ? "USD"
+                                : "CNY"),
+                          )}
+                        </DataRegion>
+                      </button>
+                      {i.billing?.stale && (
+                        <div className="subline">待刷新</div>
                       )}
-                      <hr />
-                      <button
-                        role="menuitem"
-                        className="danger-text"
-                        disabled={!!i.job}
-                        onClick={() => setRemoving(i)}
-                      >
-                        <Trash2 />
-                        <span>移除监控</span>
-                      </button>
-                    </ActionMenu>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td data-column="actions" data-label="操作">
+                      <ActionMenu label={i.name}>
+                        <div className="menu-power-actions">
+                          <button
+                            role="menuitem"
+                            disabled={!!i.job || i.status !== "Stopped"}
+                            onClick={() =>
+                              setOperation({ items: [i], action: "start" })
+                            }
+                          >
+                            <Play />
+                            <span>启动</span>
+                          </button>
+                          <button
+                            role="menuitem"
+                            disabled={
+                              i.job?.source === "traffic-recovery"
+                                ? false
+                                : !!i.job || i.status !== "Running"
+                            }
+                            title={
+                              i.job?.source === "traffic-recovery"
+                                ? "取消等待中的跨月流量恢复并保持手动停机"
+                                : undefined
+                            }
+                            onClick={() =>
+                              setOperation({ items: [i], action: "stop" })
+                            }
+                          >
+                            <Square />
+                            <span>停止</span>
+                          </button>
+                        </div>
+                        <hr />
+                        <button
+                          role="menuitem"
+                          onClick={() =>
+                            setEditing({ instance: i, kind: "traffic" })
+                          }
+                        >
+                          <ShieldCheck />
+                          <span>流量保护</span>
+                        </button>
+                        <button
+                          role="menuitem"
+                          onClick={() =>
+                            setEditing({ instance: i, kind: "schedule" })
+                          }
+                        >
+                          <Clock3 />
+                          <span>定时关机</span>
+                        </button>
+                        <button
+                          role="menuitem"
+                          onClick={() => setConnection(i)}
+                        >
+                          <Pencil />
+                          <span>编辑实例</span>
+                        </button>
+                        {i.job?.status === "attention" && (
+                          <button
+                            role="menuitem"
+                            onClick={async () => {
+                              try {
+                                await api(
+                                  "/jobs/" + i.job!.id + "/recheck",
+                                  {},
+                                );
+                                p.refresh();
+                                p.notice("已重新核对状态");
+                              } catch (e) {
+                                p.notice((e as Error).message, true);
+                              }
+                            }}
+                          >
+                            <RefreshCw />
+                            <span>核对操作状态</span>
+                          </button>
+                        )}
+                        <hr />
+                        <button
+                          role="menuitem"
+                          className="danger-text"
+                          disabled={!!i.job}
+                          onClick={() => setRemoving(i)}
+                        >
+                          <Trash2 />
+                          <span>移除监控</span>
+                        </button>
+                      </ActionMenu>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </InventoryTable>
           {!items.length && !loadingInventory && (
@@ -564,23 +629,64 @@ export default function Instances() {
           backdropClassName="resource-backdrop"
           onClose={() => setDetail(undefined)}
         >
-          {detail.kind === "traffic" ? (
-            <Traffic instance={detail.instance} />
-          ) : (
-            <Billing
-              accountId={detail.instance.accountId}
-              instance={detail.instance}
-            />
-          )}
+          <Suspense
+            fallback={
+              <LoadingRegion
+                label={
+                  detail.kind === "traffic"
+                    ? "正在加载流量统计"
+                    : "正在加载实例账单"
+                }
+              >
+                <PageLoading page={detail.kind} embedded />
+              </LoadingRegion>
+            }
+          >
+            {detail.kind === "traffic" ? (
+              <TrafficView
+                key={key(detail.instance)}
+                instance={detail.instance}
+                embedded
+              />
+            ) : (
+              <BillingView
+                key={key(detail.instance)}
+                accountId={detail.instance.accountId}
+                instance={detail.instance}
+              />
+            )}
+          </Suspense>
         </Modal>
       )}
-      {adding && <ConnectionDialog onClose={() => setAdding(false)} />}
+      {adding && (
+        <Suspense
+          fallback={
+            <Modal title="添加实例" onClose={() => setAdding(false)}>
+              <LoadingRegion label="正在加载表单">
+                <LoadingForm />
+              </LoadingRegion>
+            </Modal>
+          }
+        >
+          <ConnectionDialog onClose={() => setAdding(false)} />
+        </Suspense>
+      )}
       {connection && (
-        <ConnectionDialog
-          account={p.accounts.find((a) => a.id === connection.accountId)}
-          instance={connection}
-          onClose={() => setConnection(undefined)}
-        />
+        <Suspense
+          fallback={
+            <Modal title="编辑实例" onClose={() => setConnection(undefined)}>
+              <LoadingRegion label="正在加载表单">
+                <LoadingForm />
+              </LoadingRegion>
+            </Modal>
+          }
+        >
+          <ConnectionDialog
+            account={p.accounts.find((a) => a.id === connection.accountId)}
+            instance={connection}
+            onClose={() => setConnection(undefined)}
+          />
+        </Suspense>
       )}
       {removing && (
         <Modal
@@ -650,6 +756,7 @@ function MonthlyTraffic({
   const error = request.error || data?.errors.join("；");
   return (
     <button
+      type="button"
       className="usage-trigger"
       aria-label={instance.name + " 流量详情"}
       title={[
@@ -805,7 +912,9 @@ function OperationDialog({
       <div className="form-stack">
         <p>{items.map((i) => i.name).join("、")}</p>
         {action === "stop" ? (
-          <p>关机后保存手动停机保护，保活和定时开机不会自动拉起实例</p>
+          <p>
+            关机后保存手动停机保护，保活、定时开机和跨月流量恢复不会自动拉起实例
+          </p>
         ) : action === "start" ? (
           <>
             <p>
@@ -890,7 +999,6 @@ function RuleDialog({
             "thresholdUnit",
             "thresholdGiB",
             "thresholdAction",
-            "autoRecover",
             "stoppedMode",
           ]
         : [
@@ -999,18 +1107,17 @@ function RuleDialog({
                 onChange={(v) => set({ stoppedMode: v })}
               />
             </div>
-            <label className="check-row">
-              <Input
-                type="checkbox"
-                disabled={!r.thresholdEnabled}
-                checked={!!r.autoRecover}
-                onChange={(e) => set({ autoRecover: e.target.checked })}
-              />
-              用量恢复安全后自动解除流量保护（含月初重置）
-            </label>
+            <small className="muted">
+              当月触发流量保护后，即使使用量下降也不会自动解除。北京时间进入新账月且确认流量安全后，将自动解除保护，并按照定时规则恢复开机，无需启用保活。
+            </small>
             {r.hold === "traffic" && (
               <div className="info-box">
-                流量保护已触发；用量恢复安全后可通过实例的“启动”操作恢复
+                {r.holdMonth
+                  ? `${r.holdMonth} 账月流量保护已触发；`
+                  : "流量保护已触发；"}
+                {r.trafficRecoveryCancelled
+                  ? "跨月自动恢复已因规则修改取消，如需运行可通过实例的「启动」操作手动恢复"
+                  : "北京时间进入新账月且确认流量安全后将自动解除并恢复开机；也可在确认安全后通过「启动」操作手动恢复"}
               </div>
             )}
           </>

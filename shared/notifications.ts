@@ -142,6 +142,7 @@ export function operationTitle(source: string, action: string) {
         keepalive: "保活",
         manual: "手动",
         traffic: "流量保护",
+        "traffic-recovery": "流量保护恢复",
         schedule: "定时",
       } as Record<string, string>
     )[source] || "自动") + (action === "start" ? "开机" : "关机")
@@ -361,7 +362,7 @@ export const notificationExamples: {
   {
     id: "traffic-recovery",
     label: "流量保护恢复",
-    hint: "每次解除流量保护时推送一条；自动开机仍受保活、恢复选项与定时规则限制",
+    hint: "新账月确认流量安全后自动解除熔断，遵循定时窗口恢复开机（不依赖保活）；仅告警时也通知用量低于阈值",
     item: {
       at: "2026-11-01T00:00:00Z",
       title: "流量保护恢复",
@@ -370,7 +371,7 @@ export const notificationExamples: {
         region: "cn-hongkong",
         usage: { used: 0, total: 200 * 1024 ** 3 },
       },
-      message: "流量已低于阈值，按保活与定时规则重新检查",
+      message: "新账月流量已确认安全，解除熔断并按当前定时规则恢复运行",
     },
   },
   {

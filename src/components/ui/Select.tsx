@@ -7,6 +7,7 @@ import {
   Fragment,
   isValidElement,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -77,6 +78,18 @@ function optionsOf(
 }
 // Prefix values to support native <option value=""> without Radix's reserved empty value.
 const keyOf = (value: string) => "option:" + value;
+function groupOptions(list: Option[]): Array<{ group?: string; items: Option[] }> {
+  const map = new Map<string | undefined, Option[]>();
+  for (const option of list) {
+    let bucket = map.get(option.group);
+    if (!bucket) {
+      bucket = [];
+      map.set(option.group, bucket);
+    }
+    bucket.push(option);
+  }
+  return Array.from(map, ([group, items]) => ({ group, items }));
+}
 export default function Select({
   children,
   value,
@@ -106,15 +119,29 @@ export default function Select({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("");
-  const options = optionsOf(children);
-  const current = String(value ?? internal);
-  const selected =
-    options.find((option) => option.value === current) || options[0];
-  const visible = options.filter((option) =>
-    option.text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  const options = useMemo(() => optionsOf(children), [children]);
+  const optionByKey = useMemo(
+    () => new Map(options.map((option) => [keyOf(option.value), option])),
+    [options],
   );
+  const groupedOptions = useMemo(() => groupOptions(options), [options]);
+  const current = String(value ?? internal);
+  const selected = useMemo(
+    () => options.find((option) => option.value === current) || options[0],
+    [options, current],
+  );
+  const visibleGroups = useMemo(() => {
+    if (!searchable) return groupedOptions;
+    const normalized = query.trim().toLocaleLowerCase();
+    if (!normalized) return groupedOptions;
+    return groupOptions(
+      options.filter((option) =>
+        option.text.toLocaleLowerCase().includes(normalized),
+      ),
+    );
+  }, [searchable, groupedOptions, options, query]);
   function change(next: string) {
-    const option = options.find((option) => keyOf(option.value) === next);
+    const option = optionByKey.get(next);
     if (!option || option.disabled || disabled) return;
     setInternal(option.value);
     if (native.current) {
@@ -258,30 +285,26 @@ export default function Select({
                   <Command.Empty className="select-empty">
                     没有匹配的选项
                   </Command.Empty>
-                  {Array.from(
-                    new Set(visible.map((option) => option.group)),
-                  ).map((group) => (
+                  {visibleGroups.map(({ group, items }) => (
                     <Command.Group key={group || "ungrouped"} heading={group}>
-                      {visible
-                        .filter((option) => option.group === group)
-                        .map((option) => (
-                          <Command.Item
-                            key={option.value}
-                            value={keyOf(option.value)}
-                            disabled={option.disabled}
-                            onSelect={change}
-                            data-current={option.value === current}
-                            className={
-                              "select-option " +
-                              (option.disabled ? "disabled" : "")
-                            }
-                          >
-                            <span>
-                              {renderOption?.(option.value) ?? option.label}
-                            </span>
-                            {option.value === current && <Check size={14} />}
-                          </Command.Item>
-                        ))}
+                      {items.map((option) => (
+                        <Command.Item
+                          key={option.value}
+                          value={keyOf(option.value)}
+                          disabled={option.disabled}
+                          onSelect={change}
+                          data-current={option.value === current}
+                          className={
+                            "select-option " +
+                            (option.disabled ? "disabled" : "")
+                          }
+                        >
+                          <span>
+                            {renderOption?.(option.value) ?? option.label}
+                          </span>
+                          {option.value === current && <Check size={14} />}
+                        </Command.Item>
+                      ))}
                     </Command.Group>
                   ))}
                 </Command.List>
@@ -312,39 +335,34 @@ export default function Select({
             avoidCollisions={placement === "auto"}
           >
             <Primitive.Viewport className="select-options">
-              {Array.from(new Set(options.map((option) => option.group))).map(
-                (group) => (
-                  <Primitive.Group key={group || "ungrouped"}>
-                    {group && (
-                      <Primitive.Label className="select-group">
-                        {group}
-                      </Primitive.Label>
-                    )}
-                    {options
-                      .filter((option) => option.group === group)
-                      .map((option) => (
-                        <Primitive.Item
-                          key={option.value}
-                          value={keyOf(option.value)}
-                          disabled={option.disabled}
-                          textValue={option.text}
-                          className={
-                            "select-option " +
-                            (option.disabled ? "disabled" : "")
-                          }
-                          data-current={option.value === current}
-                        >
-                          <Primitive.ItemText>
-                            {renderOption?.(option.value) ?? option.label}
-                          </Primitive.ItemText>
-                          <Primitive.ItemIndicator>
-                            <Check size={14} />
-                          </Primitive.ItemIndicator>
-                        </Primitive.Item>
-                      ))}
-                  </Primitive.Group>
-                ),
-              )}
+              {groupedOptions.map(({ group, items }) => (
+                <Primitive.Group key={group || "ungrouped"}>
+                  {group && (
+                    <Primitive.Label className="select-group">
+                      {group}
+                    </Primitive.Label>
+                  )}
+                  {items.map((option) => (
+                    <Primitive.Item
+                      key={option.value}
+                      value={keyOf(option.value)}
+                      disabled={option.disabled}
+                      textValue={option.text}
+                      className={
+                        "select-option " + (option.disabled ? "disabled" : "")
+                      }
+                      data-current={option.value === current}
+                    >
+                      <Primitive.ItemText>
+                        {renderOption?.(option.value) ?? option.label}
+                      </Primitive.ItemText>
+                      <Primitive.ItemIndicator>
+                        <Check size={14} />
+                      </Primitive.ItemIndicator>
+                    </Primitive.Item>
+                  ))}
+                </Primitive.Group>
+              ))}
             </Primitive.Viewport>
           </Primitive.Content>
         </Primitive.Portal>

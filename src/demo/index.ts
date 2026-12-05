@@ -23,10 +23,9 @@ import type {
 import {
   decide,
   nextSchedule,
-  usageOver,
   zoned,
   schedule,
-  clockDue,
+  clockDueDate,
   thresholdTransition,
 } from "../../shared/policy.mjs";
 import {
@@ -244,6 +243,7 @@ let logs: any[] = [
         keepAlive: i.rule.keepAlive ?? settings.keepAliveDefault,
         paused: i.rule.paused,
         hold: i.rule.hold,
+        holdMonth: i.rule.holdMonth,
         thresholdEnabled: i.rule.thresholdEnabled,
         threshold:
           i.rule.thresholdUnit === "gib"
@@ -467,7 +467,9 @@ function enqueue(
           instance: {
             name: i.name,
             region: i.region,
-            ...(source === "traffic" ? { usage: i.usage } : {}),
+            ...(source === "traffic" || source === "traffic-recovery"
+              ? { usage: i.usage }
+              : {}),
           },
         },
       );
@@ -491,7 +493,6 @@ function policy(items = instances) {
     i.statusAt = now();
     if (i.usage) i.usage.at = now();
     const r = i.rule;
-    const traffic = usageOver(r, i.usage);
     const transition = thresholdTransition(
       thresholdStates.get(instanceKey(i)),
       r,
@@ -506,21 +507,10 @@ function policy(items = instances) {
         false,
         { instance: { name: i.name, region: i.region, usage: i.usage } },
       );
-    if (
-      r.thresholdEnabled &&
-      !r.paused &&
-      r.autoRecover &&
-      r.hold === "traffic" &&
-      traffic.valid &&
-      !traffic.over
-    )
-      r.hold = undefined;
-    if (transition.event === "recovery")
+    if (transition.event === "recovery" && r.hold !== "traffic")
       notify(
         "流量保护恢复",
-        r.hold === "traffic"
-          ? "流量已低于阈值，自动恢复未开启，继续保持停机"
-          : "流量已低于阈值，按保活与定时规则重新检查",
+        "流量已低于阈值，按保活与定时规则重新检查",
         "info",
         false,
         { instance: { name: i.name, region: i.region, usage: i.usage } },
@@ -536,9 +526,26 @@ function policy(items = instances) {
     const d = decide(i, r, settings, { busy });
     r.reason = d.reason;
     r.lastCheck = new Date().toISOString();
-    if (d.latch) r.hold = "traffic";
+    if (d.latch) {
+      r.hold = "traffic";
+      r.holdMonth = zoned(new Date(), "Asia/Shanghai").month;
+      r.trafficRecoveryCancelled = undefined;
+    }
+    if (d.releaseTraffic && !d.action) {
+      r.hold = undefined;
+      r.holdMonth = undefined;
+      r.trafficRecoveryCancelled = undefined;
+      notify("流量保护恢复", d.reason, "info", false, {
+        instance: { name: i.name, region: i.region, usage: i.usage },
+      });
+    }
     if (d.action && !busy)
       enqueue(i, d.action, d.source, () => {
+        if (d.releaseTraffic) {
+          r.hold = undefined;
+          r.holdMonth = undefined;
+          r.trafficRecoveryCancelled = undefined;
+        }
         if (d.scheduleKey) (r as any).lastSchedule = d.scheduleKey;
       });
     const time = schedule(r, new Date());
@@ -604,6 +611,7 @@ function checkRules(source: "manual" | "automatic", filter?: URLSearchParams) {
         keepAlive: i.rule.keepAlive ?? settings.keepAliveDefault,
         paused: i.rule.paused,
         hold: i.rule.hold,
+        holdMonth: i.rule.holdMonth,
         thresholdEnabled: i.rule.thresholdEnabled,
         threshold:
           i.rule.thresholdUnit === "gib"
@@ -639,15 +647,20 @@ export function startDemoAutomation() {
     if (scheduledDue || now() - lastCycleAt >= settings.checkInterval * 1000)
       checkRules("automatic");
     const local = zoned(new Date(), settings.timezone);
+    const dueDate = clockDueDate(
+      new Date(),
+      settings.timezone,
+      settings.reportTime,
+    );
     if (
       instances.length > 0 &&
       notificationSelection(settings).includes("daily") &&
-      !reportDates.has(local.date) &&
-      clockDue(new Date(), settings.timezone, settings.reportTime)
+      dueDate &&
+      !reportDates.has(dueDate)
     ) {
       if (
         notify(
-          "Aliyun 实例日报 " + local.date,
+          "Aliyun 实例日报 " + dueDate,
           dailySummary(
             listInstances(new URLSearchParams()),
             billing(local.month, "all").items,
@@ -658,7 +671,7 @@ export function startDemoAutomation() {
           { kind: "report" },
         )
       )
-        reportDates.add(local.date);
+        reportDates.add(dueDate);
     }
   }, testFast ? 25 : 1000);
   return () => clearInterval(timer);
@@ -986,11 +999,15 @@ export async function demoApi(
         throw new Error(d.reason + "，请先修改流量保护或定时设置");
       result = enqueue(i, "start", "manual", () => {
         i.rule.hold = undefined;
+        i.rule.holdMonth = undefined;
+        i.rule.trafficRecoveryCancelled = undefined;
         i.rule.paused = !!body.override;
       });
     } else
       result = enqueue(i, "stop", "manual", () => {
         i.rule.hold = "manual";
+        i.rule.holdMonth = undefined;
+        i.rule.trafficRecoveryCancelled = undefined;
       });
   } else if (p === "/traffic") {
     const trafficInstance = find(t);

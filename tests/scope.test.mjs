@@ -250,7 +250,11 @@ test("国际站 BSS 端点及区域切换；延迟账单不能覆盖凭证变更
   await pending;
   assert.equal(r.store.get("billing", billKey(a.id, billingCycle())), null);
 });
-test("GiB 熔断可选安全恢复，人工锁定与未知流量不会被自动解除", async (t) => {
+test("GiB 熔断仅跨月安全恢复，人工锁定与未知流量不会被自动解除", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-10-31T15:59:00Z"),
+  });
   const r = runtime(t);
   await r.service.refresh();
   r.store.saveRule(target, {
@@ -262,10 +266,15 @@ test("GiB 熔断可选安全恢复，人工锁定与未知流量不会被自动�
     thresholdGiB: 120,
   });
   await r.engine.cycle(true);
-  assert.equal(r.store.rule(target).hold, undefined);
-  const j = r.store.list("job").find((j) => j.source === "keepalive");
+  assert.equal(r.store.rule(target).hold, "traffic");
+  assert.equal(r.store.list("job").length, 0);
+  t.mock.timers.setTime(Date.parse("2026-10-31T16:01:00Z"));
+  await r.engine.cycle(true);
+  const j = r.store.list("job").find((j) => j.source === "traffic-recovery");
   assert.ok(j);
   await r.jobs.run(j);
+  assert.equal(r.store.rule(target).hold, undefined);
+  assert.equal(r.store.rule(target).holdMonth, undefined);
   r.store.saveRule(target, { hold: "manual", thresholdGiB: 1 });
   await r.engine.cycle(true);
   assert.equal(r.store.rule(target).hold, "manual");

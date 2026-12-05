@@ -1,4 +1,6 @@
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 html {
@@ -7,175 +9,153 @@ html {
 }
 body {
   margin: 0;
+  color: var(--text);
   background: var(--canvas);
 }
 @supports (scrollbar-gutter: stable) {
   @media (min-width: 901px) {
-    /* The root already reserves the scrollbar; Radix must not reserve it twice. */
+    /* Radix injects an important margin when locking the already-reserved gutter. */
     :root body[data-scroll-locked] {
       margin-right: 0 !important;
       --removed-body-scroll-bar-size: 0px;
     }
   }
 }
-button {
-  font: inherit;
-  -webkit-tap-highlight-color: transparent;
-  cursor: pointer;
-  color: inherit;
-  background: none;
-  border: 0;
+
+html,
+:where(.select-options, .context-menu, .modal-body, .table-wrap, .time-popover,
+  .month-menu, .sidebar nav, .checkbox-list, .log-resource-preview, .daily-chart-scroll) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
-input {
-  font: inherit;
-  -webkit-tap-highlight-color: transparent;
-  outline: 0;
-  color: var(--text);
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
 }
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+button,
+input,
+textarea,
 select {
   font: inherit;
-  -webkit-tap-highlight-color: transparent;
-  outline: 0;
-  color: var(--text);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  padding: 9px 12px;
-  width: 100%;
-  transition:
-    border-color var(--motion-fast),
-    box-shadow var(--motion-fast);
-  appearance: auto;
-  min-height: 40px;
-  border-radius: 6px;
-  font-size: var(--font-md);
-  line-height: 1.5;
-}
-textarea {
-  font: inherit;
-  -webkit-tap-highlight-color: transparent;
-  outline: 0;
-  color: var(--text);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  padding: 9px 12px;
-  width: 100%;
-  transition:
-    border-color var(--motion-fast),
-    box-shadow var(--motion-fast);
-  resize: vertical;
-  min-height: 40px;
-  border-radius: 6px;
-  font-size: var(--font-md);
-  line-height: 20px;
-}
-a {
-  -webkit-tap-highlight-color: transparent;
   color: inherit;
-  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
 }
 button:disabled {
   cursor: default;
   opacity: 0.48;
 }
+a {
+  color: inherit;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
 svg {
   flex-shrink: 0;
   stroke-width: 1.65;
 }
-h1 {
-  margin: 0;
-  font-size: var(--font-title);
-  font-weight: var(--weight-semibold);
-  letter-spacing: -0.5px;
-  line-height: 1.4;
-}
-h2 {
-  margin: 0;
-  font-size: var(--font-dialog);
-  font-weight: var(--weight-semibold);
-  letter-spacing: -0.25px;
-}
-h3 {
-  margin: 0;
-}
+h1,
+h2,
+h3,
 p {
   margin: 0;
+}
+h1,
+h2,
+h3 {
+  font-weight: var(--weight-semibold);
+}
+h1 {
+  font-size: var(--font-title);
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+}
+h2 {
+  font-size: var(--font-section);
+  letter-spacing: -0.015em;
+}
+h3 {
+  font-size: var(--font-md);
+}
+p,
+small {
   line-height: 1.65;
 }
-button:focus-visible {
-  outline: 1px solid var(--focus);
+small {
+  font-size: var(--font-xs);
+}
+
+:where(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-a:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 2px;
-}
-input:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 2px;
-}
-select:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 2px;
-}
-textarea:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 2px;
-}
-input:not([type="checkbox"]):not([type="radio"]) {
-  border: 1px solid var(--control-border);
-  background: var(--surface);
-  padding: 9px 12px;
+:where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
   width: 100%;
-  transition:
-    border-color var(--motion-fast),
-    box-shadow var(--motion-fast);
-  min-height: 40px;
-  border-radius: 6px;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: 6px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   font-size: var(--font-md);
   line-height: 20px;
+  transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
 }
-input::placeholder {
-  color: var(--muted);
+textarea {
+  resize: vertical;
 }
-textarea::placeholder {
-  color: var(--muted);
-}
-input:not([type="checkbox"]):not([type="radio"]):focus {
+:where(input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
+  outline: none;
   border-color: var(--focus);
-  outline: 0;
   box-shadow: 0 0 0 3px var(--focus-soft);
 }
-select:focus {
-  border-color: var(--focus);
-  outline: 0;
-  box-shadow: none;
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
-textarea:focus {
-  border-color: var(--focus);
-  outline: 0;
-  box-shadow: none;
+:where(input, select, textarea):disabled,
+:where(input:not([type="checkbox"], [type="radio"])):read-only {
+  background: var(--subtle);
+  color: var(--muted);
 }
+
 input[type="checkbox"],
 .square-choice {
   appearance: none;
-  display: block;
-  vertical-align: middle;
-  margin: 0;
-  cursor: pointer;
-  border: 1px solid var(--check-border);
-  border-radius: 3px;
-  background: var(--surface);
-  width: 16px;
-  height: 16px;
-  min-width: 16px;
-  min-height: 16px;
-  max-width: 16px;
-  max-height: 16px;
-  padding: 0;
-  flex-shrink: 0;
   position: relative;
+  display: block;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--check-border);
+  border-radius: 5px;
+  background: var(--surface);
+  cursor: pointer;
 }
-input[type="checkbox"]:checked,
+input[type="checkbox"]:is(:checked, :indeterminate),
 .square-choice:checked {
   border-color: var(--accent);
   background: var(--accent);
@@ -184,13 +164,25 @@ input[type="checkbox"]:checked::after,
 .square-choice:checked::after {
   content: "";
   position: absolute;
-  width: 7px;
-  height: 4px;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--accent-text);
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg);
+}
+input[type="checkbox"]:indeterminate::after {
+  content: "";
+  position: absolute;
   left: 3px;
-  top: 4px;
-  border-left: 1.5px solid var(--surface);
-  border-bottom: 1.5px solid var(--surface);
-  transform: rotate(-45deg);
+  top: 6px;
+  width: 9px;
+  height: 2px;
+  border: 0;
+  border-radius: 1px;
+  background: var(--accent-text);
+  transform: none;
 }
 input[type="checkbox"]:disabled,
 .square-choice:disabled {
@@ -198,41 +190,20 @@ input[type="checkbox"]:disabled,
   opacity: 0.5;
 }
 .numeric,
-.amount-column {
+.amount-column,
+.mono {
   font-variant-numeric: tabular-nums;
 }
-code {
+code,
+.mono {
   font-family: var(--mono);
+}
+code {
   font-size: var(--font-sm);
 }
 ::selection {
   background: var(--accent-soft);
   color: var(--text);
-}
-input:disabled {
-  background: var(--subtle);
-  color: var(--muted);
-}
-select:disabled {
-  background: var(--subtle);
-  color: var(--muted);
-}
-textarea:disabled {
-  background: var(--subtle);
-  color: var(--muted);
-}
-input:read-only:not([type="checkbox"]):not([type="radio"]) {
-  background: var(--subtle);
-  color: var(--muted);
-}
-
-h3 {
-  font-size: var(--font-md);
-  font-weight: var(--weight-semibold);
-}
-small {
-  font-size: var(--font-xs);
-  line-height: 1.65;
 }
 .row {
   display: flex;
@@ -245,10 +216,6 @@ small {
 }
 .danger-text {
   color: var(--danger);
-}
-.mono {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
 }
 .subline {
   color: var(--muted);
@@ -274,9 +241,10 @@ hr {
 summary {
   cursor: pointer;
 }
-summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
+@media (max-width: 600px) {
+  :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+    font-size: 16px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

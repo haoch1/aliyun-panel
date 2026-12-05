@@ -6,6 +6,9 @@ import { join, resolve, sep } from "node:path";
 import { fixture } from "./fixture.mjs";
 import { ResourceService } from "../server/service.mjs";
 import { createApp } from "../server/app.mjs";
+import { monitorSource, trafficMetric } from "../server/aliyun.mjs";
+import { resourceKey } from "../server/store.mjs";
+import { usageOver } from "../shared/policy.mjs";
 const target = {
   accountId: "account-test",
   region: "cn-hongkong",
@@ -185,6 +188,135 @@ test("重启直接使用数据库快照，跨月和跨日范围不沿用旧月�
   assert.deepEqual(current.items, []);
   assert.equal(current.start, Date.parse("2026-11-01T00:00:00+08:00"));
   assert.equal(current.end, Date.now());
+});
+
+for (const eip of [true, false])
+  test(`${eip ? "EIP" : "ECS"} 月末样本和迟到的旧账期错误不混入新月份流量或阻止新采集`, async (t) => {
+    const r = await runtime(t, eip);
+    const rollover = Date.parse("2026-11-01T00:00:00+08:00");
+    t.mock.timers.setTime(rollover + (eip ? 1 : 61) * minute);
+    const now = Date.now(),
+      id = resourceKey(target),
+      source = monitorSource(r.service.instance(target)),
+      old = {
+        ...target,
+        source,
+        start: rollover - 3600000,
+        end: rollover,
+        // Simulate an old-month response delivered after Beijing midnight.
+        checkedAt: now,
+        errorAt: now,
+        attemptStart: rollover - 3600000,
+        attemptEnd: rollover,
+        retryAt: now + 5 * minute,
+        error: "上月查询失败",
+      };
+    if (eip) {
+      const binding = r.service.history.bindings(target).at(-1);
+      r.service.history.save(binding, rollover, 60, 2 ** 40, 2 ** 40);
+      r.store.put("traffic-binding-error", binding.id, old);
+      r.store.put(
+        "traffic-binding-sync",
+        JSON.stringify([binding.id, "tail"]),
+        old,
+      );
+    } else {
+      for (const metric of ["INTERNET_IN", "INTERNET_OUT"])
+        r.store.saveMetric(
+          target,
+          trafficMetric(source, metric),
+          rollover,
+          2 ** 40,
+        );
+      r.store.put("traffic-sync", id, old);
+    }
+    r.store.put("traffic-read-error", id, old);
+    const restarted = new ResourceService(r.store, r.gateway);
+    const instance = restarted
+      .instances({}, { traffic: true })
+      .items.find((i) => i.id === target.id);
+    assert.equal(instance.usage, undefined);
+    assert.equal(instance.traffic.usage, undefined);
+    assert.equal(instance.traffic.checkedAt, 0);
+    assert.deepEqual(instance.traffic.items, []);
+    assert.deepEqual(instance.traffic.errors, []);
+    assert.deepEqual(instance.traffic.warnings, []);
+    const before = r.calls.length;
+    restarted.readTraffic(target, "month");
+    assert.equal(restarted.trafficReads.size, 1);
+    await Promise.all(restarted.trafficReads.values());
+    const fresh = restarted
+      .instances({}, { traffic: true })
+      .items.find((i) => i.id === target.id).traffic;
+    assert.ok(r.calls.length > before);
+    assert.ok(fresh.items.length > 0);
+    assert.ok(
+      fresh.items.every((d) => d.date === "2026-11-01" && d.outBytes < 2 ** 40),
+    );
+    assert.deepEqual(fresh.errors, []);
+    assert.equal(fresh.usage, undefined);
+  });
+
+test("跨月未完成的 CDT 请求及上月缓存不被重新标记为当月有效用量", async (t) => {
+  const r = await runtime(t, false);
+  const rollover = Date.parse("2026-11-01T00:00:00+08:00");
+  t.mock.timers.setTime(rollover - 5000);
+  const gate = Promise.withResolvers(),
+    entered = Promise.withResolvers();
+  const usage = (ids, at) =>
+    ids.map((instanceId) => ({
+      instanceId,
+      trafficUsed: 199 * 1024 ** 3,
+      trafficPackageTotal: 200 * 1024 ** 3,
+      at,
+    }));
+  const rule = { ...r.store.rule(target), thresholdEnabled: true };
+  r.gateway.usage = async (_account, _region, ids) => {
+    entered.resolve();
+    await gate.promise;
+    // Even if the adapter stamps a late response at completion, the service
+    // must reject a request that began in the previous billing month.
+    return usage(ids, Date.now());
+  };
+  const pending = r.service.refreshTarget(target, { usage: true });
+  await entered.promise;
+  t.mock.timers.setTime(rollover + 5000);
+  assert.equal(r.service.instance(target).usage, undefined);
+  gate.resolve();
+  let item = await pending;
+  assert.equal(item.usage.used, null);
+  assert.equal(item.usage.quota, "unknown");
+  assert.match(item.usage.error, /当前账期/);
+  assert.deepEqual(usageOver(rule, item.usage), { valid: false, over: false });
+  for (const at of [rollover - 1000, undefined, Date.now() + 1000]) {
+    r.gateway.usage = async (_account, _region, ids) => usage(ids, at);
+    item = await r.service.refreshTarget(target, { usage: true });
+    assert.equal(item.usage.used, null);
+    assert.equal(usageOver(rule, item.usage).valid, false);
+  }
+  r.gateway.usage = async (_account, _region, ids) =>
+    usage(ids, Date.now()).map((row) => ({ ...row, trafficUsed: 0 }));
+  item = await r.service.refreshTarget(target, { usage: true });
+  assert.equal(item.usage.used, 0);
+  assert.deepEqual(usageOver(rule, item.usage), { valid: true, over: false });
+});
+
+test("新账期首次 CDT 查询失败不保留上月用量，保留当前错误并等待重新验证", async (t) => {
+  const r = await runtime(t, false);
+  const old = r.service.instance(target).usage;
+  assert.ok(old.used > 0);
+  t.mock.timers.setTime(Date.parse("2026-11-01T00:01:00+08:00"));
+  r.gateway.usage = async () => {
+    throw new Error("fixture CDT timeout");
+  };
+  const item = await r.service.refreshTarget(target, { usage: true });
+  assert.equal(item.usage.used, null);
+  assert.equal(item.usage.total, null);
+  assert.equal(item.usage.quota, "unknown");
+  assert.equal(item.usage.at, 0);
+  assert.match(item.usage.error, /fixture CDT timeout/);
+  const restart = new ResourceService(r.store, r.gateway);
+  assert.deepEqual(restart.instance(target).usage, item.usage);
 });
 
 test("元数据错误可见并持久冷却，不因 SSE 重读形成重试循环", async (t) => {

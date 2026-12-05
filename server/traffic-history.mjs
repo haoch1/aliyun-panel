@@ -10,6 +10,25 @@ const metricNames = ["INTERNET_IN", "INTERNET_OUT"];
 const pollInterval = 5 * MINUTE,
   settleDelay = 5 * MINUTE,
   initialWindow = 10 * MINUTE;
+// A completed range ending at Beijing midnight belongs to the old month,
+// even if its response (and checkedAt) arrived after midnight. Failures also
+// carry the attempted range, separately from the previous successful range.
+export function trafficStateOverlaps(state, start, end, failure = false) {
+  if (!state) return false;
+  const from = failure ? (state.attemptStart ?? state.start) : state.start,
+    to = failure ? (state.attemptEnd ?? state.end) : state.end;
+  if (Number.isFinite(from) && Number.isFinite(to))
+    return (
+      (from < end && to > start) ||
+      (from === to && from >= start && from <= end)
+    );
+  const at = failure
+    ? (state.errorAt ?? state.at ?? state.checkedAt)
+    : state.checkedAt;
+  // Legacy failures sometimes have no timestamp/range. Keep their cooldown
+  // for overlapping bindings; they are chart diagnostics, not CDT usage.
+  return !Number.isFinite(at) || at >= start;
+}
 function missingEipCode(error) {
   for (let e = error, depth = 0; e && depth < 5; e = e.cause, depth++) {
     const codes = [
@@ -223,7 +242,7 @@ export class TrafficHistory {
       .run(floor(Date.now(), MINUTE), t.accountId, t.region, t.id);
   }
   save(binding, at, period, inbound, outbound) {
-    return this.store.db
+    return this.store
       .prepare(
         `INSERT INTO traffic_samples VALUES(?,?,?,?,?)
       ON CONFLICT(binding_id,at,period) DO UPDATE SET
@@ -273,8 +292,7 @@ export class TrafficHistory {
       historical: true,
       warning: "旧 EIP 监控记录已不可查询，已保留历史累计；未采集部分无法补回",
     };
-    this.store.db.exec("BEGIN");
-    try {
+    return this.store.transaction(() => {
       this.store.put("traffic-binding-unavailable", binding.id, state);
       this.store.remove("traffic-binding-error", binding.id);
       for (const part of ["head", "hours", "tail"]) {
@@ -303,25 +321,36 @@ export class TrafficHistory {
         },
       });
       this.store.put("health", "traffic:" + resourceKey(t), { at: state.at });
-      this.store.db.exec("COMMIT");
       return state;
-    } catch (e) {
-      this.store.db.exec("ROLLBACK");
-      throw e;
-    }
+    });
   }
   async range(t, binding, start, end, period, part, cadence = pollInterval) {
     if (end <= start) return {};
     const key = JSON.stringify([binding.id, part]);
     const previous = this.store.get("traffic-binding-sync", key);
     const now = Date.now();
-    const failure = this.store.get("traffic-binding-error", binding.id);
+    const savedFailure = this.store.get("traffic-binding-error", binding.id);
+    const monthStart = Date.parse(
+      new Date(now + 8 * HOUR).toISOString().slice(0, 7) + "-01T00:00:00+08:00",
+    );
+    // Keep the per-binding cooldown shared across head/hour/tail queries in
+    // the same month, but let a new month verify the active EIP independently.
+    const failure =
+      end <= monthStart ||
+      trafficStateOverlaps(savedFailure, monthStart, now + MINUTE, true)
+        ? savedFailure
+        : undefined;
     const unavailable =
       this.store.get("traffic-binding-unavailable", binding.id) ||
-      this.retireMissing(t, binding, failure || previous);
+      this.retireMissing(t, binding, savedFailure || previous);
     if (unavailable) return unavailable;
     if (failure?.retryAt > now) return failure;
-    if (previous?.retryAt > now) return previous;
+    if (
+      previous?.retryAt > now &&
+      (end <= monthStart ||
+        trafficStateOverlaps(previous, monthStart, now + MINUTE, true))
+    )
+      return previous;
     if (
       !previous?.error &&
       previous?.start <= start &&
@@ -333,7 +362,7 @@ export class TrafficHistory {
       return previous;
     // A moving range end must not bypass the cadence on every SSE/page read.
     // A newly closed binding or completed head gets one immediate final read.
-    const coveredStart = previous?.start <= start && previous.end >= start,
+    const coveredStart = previous?.start <= start && previous.end > start,
       closing = binding.to_at != null && previous?.closedAt !== binding.to_at,
       headFinished =
         part === "head" && previous?.end < end && end <= floor(now, HOUR);
@@ -408,7 +437,7 @@ export class TrafficHistory {
           changed += this.save(latest, at, period, ...values);
           // Compact minute tails only once a complete hour covers the same owner.
           if (period === 3600 && values.every((v) => v != null))
-            this.store.db
+            this.store
               .prepare(
                 "DELETE FROM traffic_samples WHERE binding_id=? AND period=60 AND at>? AND at<=?",
               )
@@ -441,7 +470,7 @@ export class TrafficHistory {
         nextAt: now + delay,
       };
       this.store.put("traffic-binding-sync", key, state);
-      if (failure) this.store.remove("traffic-binding-error", binding.id);
+      if (savedFailure) this.store.remove("traffic-binding-error", binding.id);
       if (changed)
         this.store.put("health", "traffic:" + resourceKey(t), { at: now });
       return state;
@@ -466,6 +495,9 @@ export class TrafficHistory {
         historical: latest.to_at != null,
         error,
         errorCode,
+        errorAt: Date.now(),
+        attemptStart: from,
+        attemptEnd: end,
         retryAt: now + Math.min(HOUR, retryDelay),
         failures,
       };
@@ -508,6 +540,7 @@ export class TrafficHistory {
       this.observe(instance, instance.statusAt || Date.now());
       const results = [];
       for (const b of this.bindings(t)) {
+        if (this.store.closed) break;
         if (b.legacy || b.from_at > end || (b.to_at ?? Infinity) <= start)
           continue;
         const unavailable = this.store.get("traffic-binding-unavailable", b.id);
@@ -516,6 +549,7 @@ export class TrafficHistory {
           continue;
         }
         const read = async (...args) => {
+          if (this.store.closed) return;
           const result = await this.range(t, b, ...args);
           results.push({
             ...result,

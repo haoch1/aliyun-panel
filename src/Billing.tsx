@@ -2,29 +2,22 @@ import { groupDataTimes } from "../shared/presentation";
 import { sortByName } from "../shared/resource-order";
 import { regionName } from "../shared/regions";
 import { CreditCard } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Instance } from "../shared/types";
 import Select from "./components/ui/Select";
 import { RefreshButton } from "./components/ui/RefreshButton";
 import { api, date, Empty, ErrorBox, useData, usePanel } from "./lib";
+import { money } from "./lib/format";
 import { DataRegion, LoadingTable } from "./components/ui/DataRegion";
 import { PageHeader } from "./components/ui/PageHeader";
 import { Table, TablePanel } from "./components/ui/Table";
 import { Pagination } from "./components/ui/Pagination";
-export function money(value: number | null | undefined, currency: string) {
-  if (value == null || !Number.isFinite(value)) return "待同步";
-  try {
-    return new Intl.NumberFormat("zh-CN", {
-      style: "currency",
-      currency: currency || "CNY",
-      currencyDisplay: "code",
-    }).format(value);
-  } catch {
-    return value.toFixed(2) + " " + currency;
-  }
-}
+
+export { money } from "./lib/format";
+
 const number = (v: unknown) =>
   v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
+
 export default function Billing({
   accountId = "all",
   region = "all",
@@ -48,50 +41,60 @@ export default function Billing({
     p.revision,
     true,
   );
-  const bills: any[] = d.data?.items || [];
-  const rows = sortByName(
-    bills.flatMap((b) =>
-      (b.instances || [])
-        .filter((i: any) =>
-          instance
-            ? i.id === instance.id && i.region === instance.region
-            : region === "all" || i.region === region,
+  const instanceId = instance?.id;
+  const instanceRegion = instance?.region;
+  const rows = useMemo(() => {
+    const bills: any[] = d.data?.items || [];
+    return sortByName(
+      bills.flatMap((b) =>
+        (b.instances || [])
+          .filter((i: any) =>
+            instanceId
+              ? i.id === instanceId && i.region === instanceRegion
+              : region === "all" || i.region === region,
+          )
+          .map((i: any) => ({
+            ...i,
+            accountId: b.accountId,
+            currency: b.currency,
+            balance: number(b.balance?.availableAmount),
+            balanceCurrency: b.balance?.currency || b.currency,
+            balanceError: b.balanceError,
+            balanceAt: b.balanceAt,
+            billError: b.billError,
+            error: b.error,
+            at: b.at,
+            checkedAt: b.checkedAt,
+            stale: b.stale,
+          })),
+      ),
+    );
+  }, [d.data?.items, scope, region, instanceId, instanceRegion]);
+  const freshnessDetail = useMemo(
+    () =>
+      rows
+        .map(
+          (i) =>
+            i.name +
+            "：" +
+            groupDataTimes([
+              { label: "余额", value: i.balanceAt },
+              { label: "账单", value: i.at },
+            ])
+              .map((g) => g.labels.join(" / ") + " " + g.text)
+              .join("；"),
         )
-        .map((i: any) => ({
-          ...i,
-          accountId: b.accountId,
-          currency: b.currency,
-          balance: number(b.balance?.availableAmount),
-          balanceCurrency: b.balance?.currency || b.currency,
-          balanceError: b.balanceError,
-          balanceAt: b.balanceAt,
-          billError: b.billError,
-          error: b.error,
-          at: b.at,
-          checkedAt: b.checkedAt,
-          stale: b.stale,
-        })),
-    ),
+        .join("\n"),
+    [rows],
   );
-  const freshnessDetail = rows
-    .map(
-      (i) =>
-        i.name +
-        "：" +
-        groupDataTimes([
-          { label: "余额", value: i.balanceAt },
-          { label: "账单", value: i.at },
-        ])
-          .map((g) => g.labels.join(" / ") + " " + g.text)
-          .join("；"),
-    )
-    .join("\n");
   const pages = Math.max(1, Math.ceil(rows.length / 6)),
     activePage = Math.min(page, pages - 1);
-  const months = Array.from({ length: 12 }, (_, n) => {
+  const months = useMemo(() => {
     const [y, m] = current.split("-").map(Number);
-    return new Date(Date.UTC(y, m - 1 - n, 1)).toISOString().slice(0, 7);
-  });
+    return Array.from({ length: 12 }, (_, n) =>
+      new Date(Date.UTC(y, m - 1 - n, 1)).toISOString().slice(0, 7),
+    );
+  }, [current]);
   const refresh = async () => {
     setBusy(true);
     setError("");
@@ -111,57 +114,53 @@ export default function Billing({
     }
   };
   return (
-    <div className={"billing-view " + (instance ? "embedded-view" : "")}>
+    <div className={"billing-view" + (instance ? " embedded-view" : "")}>
       {!instance && <PageHeader title="账单与余额" icon={CreditCard} />}
-      <div className="toolbar billing-toolbar">
-        <div className="billing-filter">
-          <span className="muted">账期</span>
-          <Select
-            aria-label="账期"
-            value={cycle}
-            onChange={(e) => {
-              setCycle(e.target.value);
-              setPage(0);
-            }}
-          >
-            {months.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <RefreshButton
-          text="同步账单"
-          title={
-            "立即查询阿里云账单与余额" +
-            (freshnessDetail ? "\n" + freshnessDetail : "")
-          }
-          loading={busy || d.loading}
-          onClick={refresh}
-        />
-      </div>
-
       {p.settings && !p.settings.billingEnabled && (
         <div className="info-box">自动查询已关闭，仍可手动同步</div>
       )}
       <ErrorBox error={error || d.error} />
-      <DataRegion
-        pending={d.initialLoading}
-        placeholder={
-          <LoadingTable
-            tableClassName="billing-table"
-            columns={["实例", "地域", "可用余额", "税前金额", "查询状态"]}
-            rows={Math.min(6, Math.max(1, p.snapshot.items.length))}
+      <TablePanel>
+        <div className="toolbar table-toolbar billing-toolbar">
+          <div className="billing-filter">
+            <span className="muted">账期</span>
+            <Select
+              aria-label="账期"
+              value={cycle}
+              onChange={(e) => {
+                setCycle(e.target.value);
+                setPage(0);
+              }}
+            >
+              {months.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <RefreshButton
+            text="同步账单"
+            title={
+              "立即查询阿里云账单与余额" +
+              (freshnessDetail ? "\n" + freshnessDetail : "")
+            }
+            loading={busy || d.loading}
+            onClick={refresh}
           />
-        }
-      >
-        {rows.length > 0 ? (
-          <section className="billing-section">
-            <div className="section-heading">
-              <h2>实例明细</h2>
-            </div>
-            <TablePanel>
+        </div>
+        <DataRegion
+          pending={d.initialLoading}
+          placeholder={
+            <LoadingTable
+              tableClassName="compact-table billing-table"
+              columns={["实例", "地域", "可用余额", "税前金额", "查询状态"]}
+              rows={Math.min(6, Math.max(1, p.snapshot.items.length))}
+            />
+          }
+        >
+          {rows.length > 0 ? (
+            <>
               <div className="table-wrap">
                 <Table
                   className="compact-table billing-table"
@@ -234,18 +233,18 @@ export default function Billing({
                   total={rows.length}
                 />
               )}
-            </TablePanel>
-          </section>
-        ) : (
-          <Empty>
-            {p.snapshot.items.length
-              ? d.error
-                ? "暂时无法读取账单，请刷新重试"
-                : "该账期暂无账单数据"
-              : "添加实例后查看账单与余额"}
-          </Empty>
-        )}
-      </DataRegion>
+            </>
+          ) : (
+            <Empty>
+              {p.snapshot.items.length
+                ? d.error
+                  ? "暂时无法读取账单，请刷新重试"
+                  : "该账期暂无账单数据"
+                : "添加实例后查看账单与余额"}
+            </Empty>
+          )}
+        </DataRegion>
+      </TablePanel>
     </div>
   );
 }

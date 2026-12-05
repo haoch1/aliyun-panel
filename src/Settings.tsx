@@ -1,5 +1,6 @@
 import { Form } from "./components/ui/Form";
 import { Input } from "./components/ui/Input";
+import { Checkbox } from "./components/ui/Checkbox";
 import {
   notificationChoices,
   notificationSelection,
@@ -10,7 +11,10 @@ import {
   notificationIcon,
   notificationExamples,
 } from "../shared/notifications";
-import { SlidersHorizontal as HeadingSettingsIcon } from "lucide-react";
+import {
+  ChevronDown,
+  SlidersHorizontal as HeadingSettingsIcon,
+} from "lucide-react";
 import Select from "./components/ui/Select";
 import TimePicker from "./components/ui/TimePicker";
 import TimezoneSelect from "./components/ui/TimezoneSelect";
@@ -24,7 +28,7 @@ import {
   useData,
   usePanel,
 } from "./lib";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Settings } from "../shared/types";
 import { logRetentionOptions } from "../shared/log-retention";
 import { PendingButton } from "./components/ui/PendingButton";
@@ -36,6 +40,7 @@ import {
   LoadingTable,
   PageLoading,
 } from "./components/ui/DataRegion";
+
 const notificationFields = [
   "telegramToken",
   "telegramChatId",
@@ -43,22 +48,27 @@ const notificationFields = [
   "events",
   "apiBase",
 ] as const;
+
 export default function SettingsPage() {
   const p = usePanel();
   const [draft, setS] = useState<Settings>();
   const s = draft ?? p.settings;
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  const [error, setError] = useState("");
   const [example, setExample] = useState("keepalive");
   const [hours, setHours] = useState(720);
   const outbox = useData<{ items: any[]; at: number }>(
     "/notifications",
     p.revision,
   );
+  const selected = useMemo(() => (s ? notificationSelection(s) : []), [s]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!s || busy) return;
-    setBusy(true);
+    if (!s || saving) return;
+    setSaving(true);
     setError("");
     try {
       const clean = Object.fromEntries(
@@ -76,7 +86,36 @@ export default function SettingsPage() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setSaving(false);
+    }
+  };
+  const testNotify = async () => {
+    if (testing) return;
+    setTesting(true);
+    try {
+      const r = await api("/notifications/test", {});
+      p.notice(
+        r.channels.length
+          ? "TG 测试消息已入队"
+          : "请先保存 Token、Chat ID 并启用 TG",
+      );
+      p.refresh();
+    } catch (e) {
+      p.notice((e as Error).message, true);
+    } finally {
+      setTesting(false);
+    }
+  };
+  const renewSession = async () => {
+    if (renewing) return;
+    setRenewing(true);
+    try {
+      const r = await api("/session", { hours });
+      p.notice("会话有效至 " + date(r.expires));
+    } catch (e) {
+      p.notice((e as Error).message, true);
+    } finally {
+      setRenewing(false);
     }
   };
   if (!s)
@@ -86,9 +125,10 @@ export default function SettingsPage() {
       <Empty>暂时无法读取设置，请刷新重试</Empty>
     );
   const n = s.notifications;
-  const selected = notificationSelection(s);
-  const dailyEnabled = selected.includes("daily");
-  const preview = notificationExamples.find((v) => v.id === example)!;
+  const dailyEnabled = selectedSet.has("daily");
+  const preview =
+    notificationExamples.find((v) => v.id === example) ||
+    notificationExamples[0];
   const selectNotifications = (events: NotificationType[]) => {
     setS({
       ...s,
@@ -98,7 +138,11 @@ export default function SettingsPage() {
   };
   const toggleNotification = (type: NotificationType, checked: boolean) =>
     selectNotifications(
-      checked ? [...selected, type] : selected.filter((v) => v !== type),
+      checked
+        ? selectedSet.has(type)
+          ? selected
+          : [...selected, type]
+        : selected.filter((v) => v !== type),
     );
   const setN = (key: string, value: string | boolean) =>
     setS({ ...s, notifications: { ...n, [key]: value } });
@@ -106,18 +150,12 @@ export default function SettingsPage() {
     <div className="settings-page">
       <PageHeader title="系统设置" icon={HeadingSettingsIcon} />
       <Form id="panel-settings" className="form-stack" onSubmit={save}>
-        <div className="settings-overview">
-          <Card
-            title="监控设置"
-            footer={
-              <PendingButton type="submit" busy={busy} pendingLabel="正在保存">
-                保存
-              </PendingButton>
-            }
-          >
+        <Card title="监控设置">
+          <div className="form-stack">
             <div className="form-grid">
               <Field label="检测间隔">
                 <Select
+                  disabled={saving}
                   value={s.checkInterval}
                   onChange={(e) =>
                     setS({ ...s, checkInterval: +e.target.value })
@@ -132,6 +170,7 @@ export default function SettingsPage() {
               </Field>
               <Field label="账单刷新间隔">
                 <Select
+                  disabled={saving}
                   value={s.billingInterval}
                   onChange={(e) =>
                     setS({ ...s, billingInterval: +e.target.value })
@@ -146,50 +185,45 @@ export default function SettingsPage() {
               </Field>
             </div>
             <label className="check-row">
-              <Input
-                type="checkbox"
+              <Checkbox
+                disabled={saving}
                 checked={s.billingEnabled}
                 onChange={(e) =>
                   setS({ ...s, billingEnabled: e.target.checked })
                 }
               />
-              读取账单和余额
+              <span>读取账单和余额</span>
             </label>
-          </Card>
-          <Card
-            title="日志设置"
-            footer={
-              <PendingButton type="submit" busy={busy} pendingLabel="正在保存">
-                保存
-              </PendingButton>
-            }
-          >
-            <div className="log-settings-row">
-              <Field
-                label="最多保留日志条数"
-                hint="各类型共用上限；调低后立即删除最早的超额记录。"
+          </div>
+        </Card>
+        <Card title="日志设置">
+          <div className="log-settings-row">
+            <Field
+              label="最多保留日志条数"
+              hint="各类型共用上限；调低后立即删除最早的超额记录。"
+            >
+              <Select
+                disabled={saving}
+                value={s.logRetentionLimit}
+                onChange={(e) =>
+                  setS({ ...s, logRetentionLimit: +e.target.value })
+                }
               >
-                <Select
-                  value={s.logRetentionLimit}
-                  onChange={(e) =>
-                    setS({ ...s, logRetentionLimit: +e.target.value })
-                  }
-                >
-                  {logRetentionOptions.map((v) => (
-                    <option key={v} value={v}>
-                      {v.toLocaleString("zh-CN")} 条
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-          </Card>
-        </div>
+                {logRetentionOptions.map((v) => (
+                  <option key={v} value={v}>
+                    {v.toLocaleString("zh-CN")} 条
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+        </Card>
         <Card
           title="Telegram 通知"
           className="notification-settings"
           action={
             <Switch
+              disabled={saving}
               checked={n.telegramEnabled}
               onChange={(v) => setN("telegramEnabled", v)}
               label="启用 Telegram"
@@ -202,6 +236,7 @@ export default function SettingsPage() {
                 <Input
                   type="password"
                   autoComplete="off"
+                  disabled={saving}
                   placeholder={
                     n.telegramConfigured ? "已配置，留空保留" : "输入 Bot Token"
                   }
@@ -211,6 +246,7 @@ export default function SettingsPage() {
               </Field>
               <Field label="Chat ID">
                 <Input
+                  disabled={saving}
                   value={n.telegramChatId}
                   onChange={(e) => setN("telegramChatId", e.target.value)}
                 />
@@ -220,6 +256,7 @@ export default function SettingsPage() {
               <Input
                 type="url"
                 required
+                disabled={saving}
                 value={n.apiBase}
                 onChange={(e) => setN("apiBase", e.target.value)}
               />
@@ -227,6 +264,7 @@ export default function SettingsPage() {
             <fieldset
               className="notification-types"
               aria-labelledby="notification-types-title"
+              disabled={saving}
             >
               <legend>
                 <span id="notification-types-title">通知类型</span>
@@ -235,7 +273,7 @@ export default function SettingsPage() {
                     type="button"
                     className="button small"
                     disabled={
-                      busy || selected.length === notificationChoices.length
+                      saving || selected.length === notificationChoices.length
                     }
                     onClick={() =>
                       selectNotifications(
@@ -248,7 +286,7 @@ export default function SettingsPage() {
                   <button
                     type="button"
                     className="button small"
-                    disabled={busy || selected.length === 0}
+                    disabled={saving || selected.length === 0}
                     onClick={() => selectNotifications([])}
                   >
                     取消全选
@@ -258,9 +296,8 @@ export default function SettingsPage() {
               <div className="notification-type-grid">
                 {notificationChoices.map((v) => (
                   <label key={v.value} className="check-row">
-                    <Input
-                      type="checkbox"
-                      checked={selected.includes(v.value)}
+                    <Checkbox
+                      checked={selectedSet.has(v.value)}
                       onChange={(e) =>
                         toggleNotification(v.value, e.target.checked)
                       }
@@ -276,75 +313,76 @@ export default function SettingsPage() {
             >
               <Field label="日报时间">
                 <TimePicker
-                  disabled={!dailyEnabled}
+                  disabled={saving || !dailyEnabled}
                   value={s.reportTime}
                   onChange={(value) => setS({ ...s, reportTime: value })}
                 />
               </Field>
               <Field label="日报时区">
                 <TimezoneSelect
-                  disabled={!dailyEnabled}
+                  disabled={saving || !dailyEnabled}
                   value={s.timezone}
                   onChange={(value) => setS({ ...s, timezone: value })}
                 />
               </Field>
             </div>
-            <section className="notification-preview">
-              <div className="section-heading">
-                <h2>通知示例</h2>
-                <Select
-                  aria-label="消息类型"
-                  value={example}
-                  onChange={(e) => setExample(e.target.value)}
-                >
-                  {notificationExamples.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </Select>
+            <details className="notification-preview notification-preview-disclosure">
+              <summary>
+                <ChevronDown size={15} aria-hidden="true" />
+                <span>通知示例</span>
+              </summary>
+              <div className="notification-preview-body">
+                <div className="section-heading">
+                  <span className="muted">消息类型</span>
+                  <Select
+                    aria-label="消息类型"
+                    value={example}
+                    onChange={(e) => setExample(e.target.value)}
+                  >
+                    {notificationExamples.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div
+                  className="notification-example"
+                  dangerouslySetInnerHTML={{
+                    __html: formatNotification(preview.item, true),
+                  }}
+                />
               </div>
-              <div
-                className="notification-example"
-                dangerouslySetInnerHTML={{
-                  __html: formatNotification(preview.item, true),
-                }}
-              />
-            </section>
-            <ErrorBox error={error} />
-            <div className="form-actions">
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={async () => {
-                  try {
-                    const r = await api("/notifications/test", {});
-                    p.notice(
-                      r.channels.length
-                        ? "TG 测试消息已入队"
-                        : "请先保存 Token、Chat ID 并启用 TG",
-                    );
-                    p.refresh();
-                  } catch (e) {
-                    p.notice((e as Error).message, true);
-                  }
-                }}
-              >
-                测试通知
-              </button>
-              <PendingButton type="submit" busy={busy} pendingLabel="正在保存">
-                保存
-              </PendingButton>
-            </div>
+            </details>
           </div>
         </Card>
+        <ErrorBox error={error} />
+        <div className="form-actions">
+          <PendingButton
+            type="button"
+            className="button"
+            busy={testing}
+            pendingLabel="正在发送测试通知"
+            onClick={testNotify}
+          >
+            测试通知
+          </PendingButton>
+          <PendingButton
+            type="submit"
+            className="button primary"
+            busy={saving}
+            pendingLabel="正在保存"
+          >
+            保存设置
+          </PendingButton>
+        </div>
       </Form>
       <Card title="登录有效期">
         <div className="form-stack">
           <div className="row session-row">
             <Select
               aria-label="续期时长"
+              disabled={renewing}
               value={hours}
               onChange={(e) => setHours(+e.target.value)}
             >
@@ -360,19 +398,15 @@ export default function SettingsPage() {
                 </option>
               ))}
             </Select>
-            <button
+            <PendingButton
+              type="button"
               className="button"
-              onClick={async () => {
-                try {
-                  const r = await api("/session", { hours });
-                  p.notice("会话有效至 " + date(r.expires));
-                } catch (e) {
-                  p.notice((e as Error).message, true);
-                }
-              }}
+              busy={renewing}
+              pendingLabel="正在续期登录"
+              onClick={renewSession}
             >
               续期登录
-            </button>
+            </PendingButton>
           </div>
         </div>
       </Card>

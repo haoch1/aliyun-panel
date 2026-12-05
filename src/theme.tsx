@@ -1,6 +1,6 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 import type { ReactNode } from "react";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 
 type Theme = "system" | "light" | "dark";
 const key = "aliyun-panel:theme:v1";
@@ -55,10 +55,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     window.addEventListener("storage", listener);
     return () => window.removeEventListener("storage", listener);
   }, []);
+  const value = useMemo(
+    () => ({ theme, setTheme, resolved }),
+    [theme, resolved],
+  );
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, resolved }}>
-      {children}
-    </ThemeContext.Provider>
+    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
   );
 }
 
@@ -87,7 +89,7 @@ export function ThemeControl({ compact = false }: { compact?: boolean }) {
           title={label + "模式"}
           onClick={() => setTheme(value)}
         >
-          <Icon size={14} />
+          <Icon size={14} aria-hidden="true" />
           <span>{label}</span>
         </button>
       ))}

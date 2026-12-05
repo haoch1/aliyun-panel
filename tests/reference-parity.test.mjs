@@ -233,7 +233,7 @@ test("持续超限去重，查询失败不假恢复，恢复后再次超限重�
   );
 });
 
-test("流量关机核实后安全恢复，恢复开机依然受手动保护与定时窗口限制", async (t) => {
+test("流量关机跨月后安全恢复，恢复开机依然受手动保护与定时窗口限制", async (t) => {
   const r = runtime(t);
   await r.service.refresh();
   r.store.saveRule(web, {
@@ -261,12 +261,15 @@ test("流量关机核实后安全恢复，恢复开机依然受手动保护与�
     stop: "23:00",
   });
   await r.engine.cycle(true);
+  assert.equal(r.store.rule(web).hold, "traffic");
+  t.mock.timers.setTime(Date.parse("2026-11-01T00:55:00Z"));
+  await r.engine.cycle(true);
   assert.equal(r.store.rule(web).hold, undefined);
   assert.equal(
     r.store.list("job").filter((j) => j.action === "start").length,
     0,
   );
-  t.mock.timers.setTime(Date.parse("2026-10-15T02:05:00Z"));
+  t.mock.timers.setTime(Date.parse("2026-11-01T02:05:00Z"));
   await r.engine.cycle();
   const start = r.store.list("job").find((j) => j.action === "start");
   assert.equal(start.source, "schedule");

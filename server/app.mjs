@@ -1,13 +1,12 @@
 import express from "express";
 import helmet from "helmet";
 import { compressedAssets } from "./compressed-assets.mjs";
-import { randomUUID } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import * as V from "./validation.mjs";
 import { errorText } from "./aliyun.mjs";
-import { resourceKey } from "./store.mjs";
 import { registerConnections } from "./connections.mjs";
 import { BillingService, billingCycle } from "./billing.mjs";
 export function createApp(
@@ -40,7 +39,6 @@ export function createApp(
         : false,
     }),
   );
-  app.use(express.json({ limit: "256kb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     next();
@@ -56,8 +54,9 @@ export function createApp(
     }
     next();
   });
+  app.use("/api", express.json({ limit: "256kb" }));
   const token = (req) =>
-    /(?:^|;\s*)aliyun_panel_session=([a-f0-9]+)/.exec(
+    /(?:^|;\s*)aliyun_panel_session=([a-f0-9]{64})(?:;|$)/.exec(
       req.headers.cookie || "",
     )?.[1];
   const cookie = (res, s) =>
@@ -68,14 +67,7 @@ export function createApp(
       path: "/",
       maxAge: s.expires - Date.now(),
     });
-  const route = (method, path, fn) =>
-    app[method](path, async (req, res, next) => {
-      try {
-        await fn(req, res);
-      } catch (e) {
-        next(e);
-      }
-    });
+  const route = (method, path, fn) => app[method](path, fn);
   const tries = new Map();
   const authBody = z
     .object({
@@ -117,26 +109,32 @@ export function createApp(
       if (tries.size > 2000)
         for (const [k, v] of tries) if (v.until < Date.now()) tries.delete(k);
       const data = authBody.parse(req.body);
-      if (path === "setup") {
-        if (store.config("admin"))
-          throw Object.assign(new Error("面板已初始化"), { status: 409 });
-        if (data.password.length < 12) throw new Error("管理员密码至少 12 位");
-        store.setPassword(data.password);
-      } else if (!store.verifyPassword(data.password))
-        throw Object.assign(new Error("密码不正确"), { status: 401 });
+      const s = store.transaction(() => {
+        if (path === "setup") {
+          if (store.config("admin"))
+            throw Object.assign(new Error("面板已初始化"), { status: 409 });
+          if (data.password.length < 12) throw new Error("管理员密码至少 12 位");
+          store.setPassword(data.password);
+        } else if (!store.verifyPassword(data.password))
+          throw Object.assign(new Error("密码不正确"), { status: 401 });
+        return store.createSession(data.sessionHours);
+      });
       tries.delete(key);
-      const s = store.createSession(data.sessionHours);
       cookie(res, s);
       res.json({ csrf: s.csrf, expires: s.expires });
     });
   app.use("/api", (req, res, next) => {
     const s = store.session(token(req));
     if (!s) return res.status(401).json({ error: "请先登录" });
-    if (
-      !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
-      req.headers["x-csrf-token"] !== s.csrf
-    )
-      return res.status(403).json({ error: "会话校验失败，请重新登录" });
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+      const csrf = req.headers["x-csrf-token"];
+      if (
+        typeof csrf !== "string" ||
+        Buffer.byteLength(csrf) !== Buffer.byteLength(s.csrf) ||
+        !timingSafeEqual(Buffer.from(csrf), Buffer.from(s.csrf))
+      )
+        return res.status(403).json({ error: "会话校验失败，请重新登录" });
+    }
     req.panelSession = s;
     next();
   });
@@ -157,36 +155,45 @@ export function createApp(
   route("get", "/api/events", (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("X-Accel-Buffering", "no");
+    if (req.method === "HEAD") return res.end();
     res.flushHeaders();
-    let closed = false;
     const cleanup = () => {
-      if (closed) return;
-      closed = true;
       clearInterval(timer);
       store.onEvent.delete(event);
+      store.onClose.delete(end);
+      res.off("close", cleanup);
+      res.off("error", disconnect);
     };
-    const event = (type) => {
-      if (closed || res.writableEnded) return cleanup();
+    const end = () => {
+      cleanup();
+      res.end();
+    };
+    const disconnect = () => {
+      cleanup();
+      res.destroy();
+    };
+    const write = (frame) => {
+      if (res.destroyed || res.writableEnded) return cleanup();
       try {
-        res.write("data: " + JSON.stringify({ type }) + "\n\n");
+        // EventSource reconciles on reconnect. Bound the buffer of a stalled reader.
+        if (!res.write(frame)) disconnect();
       } catch {
-        cleanup();
+        disconnect();
       }
     };
-    store.onEvent.add(event);
+    const event = (type) => write("data: " + JSON.stringify({ type }) + "\n\n");
     const timer = setInterval(() => {
-      if (closed || res.writableEnded || !store.sessionByHash(req.panelSession.hash)) {
-        cleanup();
-        if (!res.writableEnded) res.end();
-      } else {
-        try {
-          res.write(": heartbeat\n\n");
-        } catch {
-          cleanup();
-        }
+      try {
+        if (!store.sessionByHash(req.panelSession.hash)) return end();
+        write(": heartbeat\n\n");
+      } catch {
+        disconnect();
       }
-    }, 15000);
-    req.on("close", cleanup);
+    }, 15000).unref();
+    res.once("close", cleanup);
+    res.once("error", disconnect);
+    store.onEvent.add(event);
+    store.onClose.add(end);
     event("connected");
   });
   route("get", "/api/accounts", (_req, res) => {
@@ -265,7 +272,7 @@ export function createApp(
       v = V.ruleInput.parse(req.body.rule);
     store.account(t.accountId);
     const i = await service.refreshTarget(t, { usage: v.thresholdEnabled });
-    if (v.thresholdEnabled && i.usage?.quota !== "finite")
+    if (v.thresholdEnabled && (i.usage?.quota !== "finite" || i.usage.error))
       throw new Error("CDT 流量不可校验，不能启用流量保护");
     const rule = store.saveRule(t, v);
     store.audit({
@@ -300,16 +307,16 @@ export function createApp(
       "timezone",
       "stoppedMode",
     ],
-  }))
+  })) {
+    const shape = Object.fromEntries(fields.map((k) => [k, V.ruleInput.shape[k]]));
+    const changesSchema = z.object(shape).strict();
     route("put", "/api/rules/" + kind, async (req, res) => {
       const t = V.target.parse(req.body.target);
-      const shape = Object.fromEntries(
-        fields.map((k) => [k, V.ruleInput.shape[k]]),
-      );
-      const changes = z.object(shape).strict().parse(req.body.rule);
+      const changes = changesSchema.parse(req.body.rule);
+      const previous = store.rule(t);
       const merged = V.ruleInput.parse({
         ...Object.fromEntries(
-          Object.keys(V.ruleInput.shape).map((k) => [k, store.rule(t)[k]]),
+          Object.keys(V.ruleInput.shape).map((k) => [k, previous[k]]),
         ),
         ...changes,
       });
@@ -332,6 +339,7 @@ export function createApp(
       });
       res.json(rule);
     });
+  }
   route("post", "/api/operations", async (req, res) => {
     const { action, override, stoppedMode, ...t } = V.operationInput.parse(
       req.body,
@@ -343,9 +351,7 @@ export function createApp(
   route("get", "/api/jobs", (_req, res) =>
     res.json({
       items: store
-        .list("job")
-        .slice(-100)
-        .reverse()
+        .recent("job", 100)
         .map((j) => jobs.public(j)),
     }),
   );
@@ -414,7 +420,7 @@ export function createApp(
   );
   route("get", "/api/notifications", (_req, res) =>
     res.json({
-      items: store.list("outbox").slice(-50).reverse(),
+      items: store.recent("outbox", 50),
       at: Date.now(),
     }),
   );
@@ -476,34 +482,39 @@ export function createApp(
     res.json({ deleted: store.clearLogs() }),
   );
   app.use("/api", (_req, res) => res.status(404).json({ error: "接口不存在" }));
-  app.use((e, req, res, _next) => {
-    let message =
-      e instanceof z.ZodError
+  app.use((e, req, res, next) => {
+    if (res.headersSent) return next(e);
+    const raw = e.type === "entity.parse.failed"
+      ? "请求体须为有效 JSON"
+      : e instanceof z.ZodError
         ? e.issues.map((x) => x.message).join("；")
-        : errorText(
-            e,
-            [
-              req.body?.accessKeyId,
-              req.body?.accessKeySecret,
-              req.body?.password,
-              req.body?.notifications?.telegramToken,
-            ].filter(Boolean),
-          );
-    if (store.session(token(req)))
-      store.audit({
-        action: "request-error",
-        status: "failed",
-        level: "error",
-        detail: message,
-        context: {
-          endpoint: req.path,
-          method: req.method,
-          requestId: e.data?.requestId || e.requestId,
-        },
-      });
-    res
-      .status(e instanceof z.ZodError ? 400 : e.status || 400)
-      .json({ error: message });
+        : e;
+    const message = errorText(raw, [
+      req.body?.accessKeyId,
+      req.body?.accessKeySecret,
+      req.body?.password,
+      req.body?.notifications?.telegramToken,
+    ].filter((value) => typeof value === "string" && value.length));
+    try {
+      if (!store.closed && (req.panelSession || store.session(token(req))))
+        store.audit({
+          action: "request-error",
+          status: "failed",
+          level: "error",
+          detail: message,
+          context: {
+            endpoint: req.path,
+            method: req.method,
+            requestId: e.data?.requestId || e.requestId,
+          },
+        });
+    } catch {
+      console.error("请求错误未能写入审计日志");
+    }
+    const status = Number.isInteger(e.status) && e.status >= 400 && e.status <= 599
+      ? e.status
+      : 400;
+    res.status(status).json({ error: message });
   });
   if (existsSync(resolve(dist, "index.html"))) {
     app.use(

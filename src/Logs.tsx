@@ -4,7 +4,7 @@ import { displayTrafficUnits, groupDataTimes } from "../shared/presentation";
 import { logErrorText, type logPreview } from "../shared/log-presentation";
 import { Modal } from "./components/ui/Modal";
 import { Fragment, useEffect, useState } from "react";
-import { ChevronRight, FileText, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Trash2 } from "lucide-react";
 import Select from "./components/ui/Select";
 import { SearchInput } from "./components/ui/SearchInput";
 import { actionLabel } from "../shared/actions";
@@ -40,6 +40,7 @@ const sources: Record<string, string> = {
   keepalive: "保活",
   schedule: "定时",
   traffic: "流量保护",
+  "traffic-recovery": "跨月流量恢复",
 };
 const labels: Record<string, string> = {
   endpoint: "接口",
@@ -56,6 +57,8 @@ const labels: Record<string, string> = {
   events: "通知类型",
   dailyReport: "每日汇总",
   source: "触发方式",
+  holdMonth: "触发账月",
+  recoveryMonth: "恢复账月",
   durationMs: "耗时（毫秒）",
   region: "地域",
   instanceName: "实例名称",
@@ -262,7 +265,11 @@ function LogDetails({
             {r.hold && (
               <div>
                 <dt>停止保护</dt>
-                <dd>{r.hold === "manual" ? "手动停机" : "流量保护"}</dd>
+                <dd>
+                  {r.hold === "manual"
+                    ? "手动停机"
+                    : "流量保护" + (r.holdMonth ? `（${r.holdMonth}）` : "")}
+                </dd>
               </div>
             )}
             {r.scheduleEnabled && (
@@ -387,8 +394,8 @@ export default function Logs() {
         }
       />
       <ErrorBox error={d.error} />
-      <section className="log-feed" aria-label="运行日志">
-        <div className="toolbar log-stream-filters table-toolbar">
+      <section className="table-panel log-feed" aria-label="运行日志">
+        <div className="toolbar table-toolbar log-stream-filters">
           <Select
             aria-label="日志来源"
             value={instance}
@@ -439,12 +446,27 @@ export default function Logs() {
               ["checks", "检测"],
             ]}
           />
-          <span className="muted">{total.toLocaleString("zh-CN")} 条</span>
         </div>
         <DataRegion pending={d.initialLoading} placeholder={<LoadingLogs />}>
           <ol className="log-stream">
             {visibleRows.map((r) => {
               const { severity, name, resources, eventSummary, hasDetails } = r;
+              const failedResources = resources.filter((item) => item.error);
+              const resourceSummaryText = resources.length
+                ? resources
+                    .map(
+                      (item) =>
+                        item.name +
+                        "（" +
+                        item.status +
+                        (item.action ? " · " + item.action : "") +
+                        "）",
+                    )
+                    .join(" · ") +
+                  (r.resourceCount > resources.length
+                    ? ` · 等 ${r.resourceCount} 台`
+                    : "")
+                : "";
               return (
                 <li className={"log-stream-row " + severity} key={r.id}>
                   <span
@@ -458,31 +480,47 @@ export default function Logs() {
                       )}
                       {r.title}
                     </p>
+                    {resourceSummaryText && (
+                      <div className="log-event-summary">
+                        {resourceSummaryText}
+                      </div>
+                    )}
+                    {failedResources.length > 0 && (
+                      <div className="log-event-summary danger-text">
+                        {failedResources
+                          .map((item) => `${item.name}：${item.error}`)
+                          .join("；")}
+                      </div>
+                    )}
                     {resources.length > 0 && (
-                      <div className="log-resource-preview">
-                        <table
-                          className="log-resource-table"
-                          aria-label="实例检测明细"
-                        >
-                          <colgroup>
-                            <col className="log-resource-name-column" />
-                            <col className="log-resource-status-column" />
-                            <col className="log-resource-traffic-column" />
-                            <col className="log-resource-keepalive-column" />
-                            <col className="log-resource-cost-column" />
-                          </colgroup>
-                          <thead>
-                            <tr>
-                              <th scope="col">实例</th>
-                              <th scope="col">状态</th>
-                              <th scope="col">本月流量</th>
-                              <th scope="col">保活</th>
-                              <th scope="col">本月费用</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {resources.map((summary) => {
-                              return (
+                      <details className="log-resource-disclosure">
+                        <summary>
+                          <ChevronDown size={14} aria-hidden="true" />
+                          <span>查看检测明细（{r.resourceCount} 台）</span>
+                        </summary>
+                        <div className="log-resource-preview">
+                          <table
+                            className="log-resource-table"
+                            aria-label="实例检测明细"
+                          >
+                            <colgroup>
+                              <col className="log-resource-name-column" />
+                              <col className="log-resource-status-column" />
+                              <col className="log-resource-traffic-column" />
+                              <col className="log-resource-keepalive-column" />
+                              <col className="log-resource-cost-column" />
+                            </colgroup>
+                            <thead>
+                              <tr>
+                                <th scope="col">实例</th>
+                                <th scope="col">状态</th>
+                                <th scope="col">本月流量</th>
+                                <th scope="col">保活</th>
+                                <th scope="col">本月费用</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {resources.map((summary) => (
                                 <Fragment key={summary.key}>
                                   <tr>
                                     <th scope="row">
@@ -527,16 +565,16 @@ export default function Logs() {
                                     </tr>
                                   )}
                                 </Fragment>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                        {r.resourceCount > 3 && (
-                          <div className="log-resource-more">
-                            其余 {r.resourceCount - 3} 台见详情
-                          </div>
-                        )}
-                      </div>
+                              ))}
+                            </tbody>
+                          </table>
+                          {r.resourceCount > 3 && (
+                            <div className="log-resource-more">
+                              其余 {r.resourceCount - 3} 台见详情
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     )}
                     {!resources.length && eventSummary && (
                       <div className="log-event-summary">{eventSummary}</div>
@@ -561,12 +599,13 @@ export default function Logs() {
                   </div>
                   {hasDetails && (
                     <button
+                      type="button"
                       className="log-open icon-button"
                       aria-label={actionLabel(r.action) + "详情"}
                       title="查看详情"
                       onClick={() => setDetail(r)}
                     >
-                      <ChevronRight size={17} />
+                      <ChevronRight size={17} aria-hidden="true" />
                     </button>
                   )}
                 </li>

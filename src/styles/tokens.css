@@ -10,6 +10,7 @@
     "Microsoft YaHei UI",
     "Microsoft YaHei",
     sans-serif;
+  color-scheme: light;
   color: var(--text);
   background: var(--canvas);
   font-size: 14px;
@@ -72,7 +73,8 @@
   --danger-soft: rgba(196, 43, 37, 0.08);
   --danger-border: rgba(196, 43, 37, 0.2);
   --red: var(--danger);
-  --danger-button: #c42b25;
+  --danger-button: var(--danger);
+  --danger-button-text: #ffffff;
   --danger-button-hover: #a8231e;
 
   /* Charts (Monochrome Graphite) */
@@ -108,6 +110,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   /* Apple / iOS OLED Dark Surfaces */
   --canvas: #000000;
   --surface: #1c1c1e;
@@ -153,8 +156,9 @@
   --danger: #ef645c;
   --danger-soft: rgba(239, 100, 92, 0.13);
   --danger-border: rgba(239, 100, 92, 0.24);
-  --danger-button: #cf3a33;
-  --danger-button-hover: #dc4a43;
+  --danger-button: var(--danger);
+  --danger-button-text: #1d1d1f;
+  --danger-button-hover: #f07770;
 
   --chart-color: #d1d1d6;
   --chart-fill: rgba(255, 255, 255, 0.08);
@@ -189,7 +193,7 @@
   --font-md: 14px;
   --font-body: 14px;
   --font-label: 15px;
-  --font-section: 16px;
+  --font-section: 15px;
   --font-dialog: 17px;
   --font-title: 24px;
   --font-stat: 26px;
@@ -202,11 +206,11 @@
   --radius-item: 8px;
   --radius-control: 10px;
   --radius-menu: 14px;
-  --radius-panel: 16px;
+  --radius-panel: 12px;
   --radius-dialog: 20px;
 
-  --control-height: 38px;
-  --control-compact: 32px;
+  --control-height: 36px;
+  --control-compact: var(--control-height);
 
   --motion-fast: 130ms;
   --motion-normal: 180ms;
@@ -222,8 +226,8 @@
   }
 }
 
-@media (max-width: 600px) {
+@media (pointer: coarse) {
   :root {
-    --font-title: 20px;
+    --control-height: 44px;
   }
 }

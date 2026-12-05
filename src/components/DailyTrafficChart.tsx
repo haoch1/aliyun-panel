@@ -2,6 +2,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -23,14 +24,17 @@ export default function DailyTrafficChart({
   rows: TrafficDay[];
   loading: boolean;
 }) {
-  const bars = trafficBars(rows);
+  const bars = useMemo(() => trafficBars(rows), [rows]);
   const [selected, setSelected] = useState<string | null>(null);
   const tooltipId = useId();
   const chart = useRef<HTMLElement>(null);
   const tooltip = useRef<HTMLDivElement>(null);
   const anchor = useRef({ x: 0, y: 0 });
   const frame = useRef(0);
-  const active = bars.find((day) => day.date === selected);
+  const active = useMemo(
+    () => bars.find((day) => day.date === selected),
+    [bars, selected],
+  );
 
   function place() {
     if (!tooltip.current) return;
@@ -112,6 +116,7 @@ export default function DailyTrafficChart({
             >
               {bars.map((day, index) => (
                 <button
+                  type="button"
                   key={day.date}
                   className="daily-bar"
                   data-date={day.date}

@@ -76,3 +76,180 @@
     background: var(--surface);
   }
 }
+
+.skeleton-value {
+  width: 4.5em;
+  height: 0.85em;
+}
+.ssh-loading-placeholder {
+  --shimmer-base: #25252a;
+  --shimmer-highlight: #38383e;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-height: min(48vh, 360px);
+  padding: 20px;
+  border-radius: var(--radius-panel);
+  background: #111113;
+}
+.ssh-loading-placeholder .skeleton {
+  width: 62%;
+}
+.ssh-loading-placeholder .skeleton:nth-child(2) {
+  width: 44%;
+}
+.ssh-loading-placeholder .skeleton:nth-child(3) {
+  width: 55%;
+}
+.skeleton-page-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.skeleton-page-toolbar .skeleton {
+  width: min(40%, 190px);
+  height: var(--control-height);
+}
+/* LightSail's current route fallback has sibling heading, toolbar and table nodes.
+   Once it renders the inventory page frame, these compatibility rules no longer match. */
+.page-skeleton:has(> .loading-desktop-inventory) > .page-heading {
+  position: relative;
+  margin-bottom: 60px;
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .page-heading::after {
+  content: "";
+  position: absolute;
+  top: calc(100% + 16px);
+  left: 0;
+  width: min(100%, 220px);
+  height: 24px;
+  background: repeating-linear-gradient(90deg, var(--shimmer-base) 0 56px, transparent 56px 80px) left center / 100% 12px no-repeat;
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .page-heading > .skeleton-button {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 184px;
+  background: none;
+  animation: none;
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .page-heading > .skeleton-button::before,
+.page-skeleton:has(> .loading-desktop-inventory) > .page-heading > .skeleton-button::after {
+  content: "";
+  background: var(--shimmer-base);
+  border-radius: var(--radius-control);
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar {
+  align-items: center;
+  margin: 0;
+  padding: 14px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  background: var(--surface);
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar .skeleton {
+  width: 160px;
+  border-radius: var(--radius-control);
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar .skeleton:first-child {
+  width: 280px;
+}
+.page-skeleton:has(> .loading-desktop-inventory) > .loading-desktop-inventory {
+  border-top: 0;
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+}
+@media (max-width: 900px) {
+  .page-skeleton:has(> .loading-desktop-inventory) > .page-heading > .skeleton-button {
+    flex-basis: 100%;
+  }
+  .page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 72px;
+    margin-bottom: 12px;
+    padding: 12px;
+    border-radius: var(--radius-panel);
+  }
+  .page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar .skeleton:first-child {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar .skeleton:last-child {
+    width: 100%;
+  }
+  .page-skeleton:has(> .loading-desktop-inventory) > .skeleton-page-toolbar::after {
+    content: "";
+    height: var(--control-height);
+    border-radius: var(--radius-control);
+    background: var(--shimmer-base);
+  }
+}
+
+.skeleton-form-field {
+  display: grid;
+  gap: 8px;
+}
+.page-skeleton .daily-chart {
+  margin-top: 16px;
+}
+.chart-placeholder {
+  height: 194px;
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding-top: 8px;
+}
+.chart-placeholder .skeleton {
+  flex: 1;
+  min-width: 0;
+  height: 85%;
+}
+.chart-placeholder .skeleton:nth-child(3n + 1) {
+  height: 60%;
+}
+.chart-placeholder .skeleton:nth-child(3n + 2) {
+  height: 42%;
+}
+@media (max-width: 900px) {
+  .chart-placeholder {
+    height: 180px;
+  }
+}
+
+.table-placeholder {
+  display: block;
+  width: 7em;
+  max-width: 100%;
+  height: 12px;
+  margin-block: 5px;
+  border-radius: 4px;
+  background: var(--shimmer-base);
+}
+.table-loading-row .check-cell .table-placeholder {
+  width: 16px;
+  height: 16px;
+}
+.table-loading-row .table-placeholder:nth-of-type(2) {
+  width: 55%;
+}
+.table-loading-row .table-placeholder:nth-of-type(3) {
+  width: 64%;
+}
+.page-skeleton > .form-panel + .form-panel {
+  margin-top: 20px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton,
+  .table-placeholder {
+    background-image: linear-gradient(90deg, var(--shimmer-base) 25%, var(--shimmer-highlight) 50%, var(--shimmer-base) 75%);
+    background-size: 200% 100%;
+    animation: skeleton-shimmer 1.6s ease-in-out 3;
+  }
+}
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}

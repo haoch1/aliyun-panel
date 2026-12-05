@@ -41,21 +41,43 @@ export const inWindow = (clock, start, stop) =>
   start < stop
     ? clock >= start && clock < stop
     : clock >= start || clock < stop;
-export function clockDue(now, timezone, clock) {
-  const local = zoned(now, timezone);
-  const minutes = (s) => +s.slice(0, 2) * 60 + +s.slice(3);
-  if ((minutes(local.clock) - minutes(clock) + 1440) % 1440 < 10) return true;
-  // Compensate for a configured local time skipped by daylight saving time.
-  for (let minute = 1; minute <= 10; minute++) {
-    const previous = zoned(Number(new Date(now)) - minute * 60000, timezone);
-    if (
-      previous.date === local.date &&
-      previous.clock < clock &&
-      local.clock >= clock
-    )
-      return true;
+const minutes = (clock) => +clock.slice(0, 2) * 60 + +clock.slice(3);
+const previousDate = (date) =>
+  new Date(Date.parse(date + "T00:00:00Z") - 86400000)
+    .toISOString()
+    .slice(0, 10);
+
+function crossedClock(before, after, clock) {
+  if (after.clock === clock) return after.date;
+  const date = clock < after.clock ? after.date : before.date;
+  const target = date + "T" + clock;
+  if (
+    before.date + "T" + before.clock < target &&
+    target <= after.date + "T" + after.clock
+  )
+    return date;
+}
+export function clockDueDate(
+  now,
+  timezone,
+  clock,
+  local = zoned(now, timezone),
+) {
+  if (local.clock === clock) return local.date;
+  const at = Number(now);
+  let before = zoned(at - 10 * 60000, timezone);
+  if ((minutes(local.clock) - minutes(before.clock) + 1440) % 1440 === 10)
+    return crossedClock(before, local, clock);
+  // Real minutes on either side of a DST jump may be skipped or repeated.
+  for (let ago = 9; ago >= 0; ago--) {
+    const after = ago === 0 ? local : zoned(at - ago * 60000, timezone);
+    const due = crossedClock(before, after, clock);
+    if (due) return due;
+    before = after;
   }
-  return false;
+}
+export function clockDue(now, timezone, clock) {
+  return clockDueDate(now, timezone, clock) !== undefined;
 }
 export function schedule(rule, now) {
   const local = zoned(now, rule.timezone);
@@ -63,16 +85,15 @@ export function schedule(rule, now) {
     !rule.scheduleEnabled ||
     rule.scheduleStopEnabled === false ||
     inWindow(local.clock, rule.start, rule.stop);
-  const startDue =
-    rule.scheduleEnabled && clockDue(now, rule.timezone, rule.start);
+  const dueDate =
+    rule.scheduleEnabled && clockDueDate(now, rule.timezone, rule.start, local);
+  const startDue = !!dueDate;
   const cycleDate =
     rule.scheduleStopEnabled !== false &&
     rule.start > rule.stop &&
     local.clock < rule.start
-      ? new Date(Date.parse(local.date + "T00:00:00Z") - 86400000)
-          .toISOString()
-          .slice(0, 10)
-      : local.date;
+      ? previousDate(local.date)
+      : dueDate || local.date;
   const key = cycleDate + ":" + rule.start;
   return {
     ...local,
@@ -169,20 +190,62 @@ export function decide(
     )
   )
     return { reason: "正在处理实例操作" };
-  if (
-    rule.hold === "traffic" &&
-    !(
-      rule.thresholdEnabled &&
-      rule.autoRecover &&
-      traffic.valid &&
-      !traffic.over
-    )
-  )
+  if (rule.hold === "traffic") {
+    // Traffic is billed in Beijing time, independently of the schedule's
+    // timezone. Missing/invalid legacy metadata must not unlock a hold.
+    const month = zoned(new Date(now), "Asia/Shanghai").month;
+    const rolledOver =
+      typeof rule.holdMonth === "string" &&
+      /^\d{4}-(?:0[1-9]|1[0-2])$/.test(rule.holdMonth) &&
+      month > rule.holdMonth;
+    const safe = rule.thresholdEnabled && traffic.valid && !traffic.over;
+    if (rolledOver && safe && !rule.trafficRecoveryCancelled) {
+      if (!time.allowed)
+        return {
+          releaseTraffic: true,
+          reason: "新账月流量已确认安全，解除熔断，等待定时开机窗口",
+          action: instance.status === "Running" ? "stop" : undefined,
+          source: "schedule",
+        };
+      if (instance.status === "Stopped")
+        return {
+          releaseTraffic: true,
+          reason: "新账月流量已确认安全，准备跨月恢复开机",
+          action: "start",
+          source: "traffic-recovery",
+          ...(rule.scheduleEnabled ? { scheduleKey: time.key } : {}),
+        };
+      if (instance.status === "Running")
+        return {
+          releaseTraffic: true,
+          reason: "新账月流量已确认安全，实例已运行，解除熔断",
+        };
+    }
+    if (rolledOver && traffic.over)
+      // A new billing month may itself already be over the configured
+      // limit. Renew its latch; a later dip cannot unlock this new month.
+      return {
+        reason: "新账月已达到流量阈值，继续保持熔断",
+        latch: true,
+        notify: true,
+        action: instance.status === "Running" ? "stop" : undefined,
+        source: "traffic",
+      };
     return {
-      reason: "流量保护已触发，等待恢复",
-      action: instance.status === "Running" ? "stop" : undefined,
+      reason: rule.trafficRecoveryCancelled
+        ? "流量保护恢复已因人工修改取消，等待手动恢复"
+        : rolledOver
+          ? "等待确认新账月流量安全后自动恢复"
+          : "当月流量保护已触发，等待新账月自动恢复",
+      // Don't stop a running instance solely on last month's traffic when
+      // current-month usage has not been verified yet.
+      action:
+        instance.status === "Running" && (!rolledOver || traffic.over)
+          ? "stop"
+          : undefined,
       source: "traffic",
     };
+  }
   if (traffic.over)
     return {
       reason:
@@ -190,7 +253,9 @@ export function decide(
           ? "达到流量阈值"
           : "达到阈值，仅告警，禁止自动开机",
       notify: true,
-      ...(rule.thresholdAction === "stop" && rule.hold !== "manual"
+      ...(rule.thresholdAction === "stop" &&
+      rule.hold !== "manual" &&
+      instance.status === "Running"
         ? { latch: true }
         : {}),
       action:
@@ -222,26 +287,50 @@ export function decide(
         : "保活未启用",
   };
 }
+const upcoming = new Map();
 export function nextSchedule(rule, now) {
+  if (!rule.scheduleEnabled) return undefined;
+  const startOnly = rule.scheduleStopEnabled === false;
+  const key = JSON.stringify([
+    rule.timezone,
+    rule.start,
+    rule.stop,
+    startOnly,
+    startOnly ? rule.lastSchedule : undefined,
+  ]);
+  const base = Math.floor(now.getTime() / 60000) * 60000;
+  const cached = upcoming.get(key);
+  if (cached && base >= cached.from && base < cached.until)
+    return { ...cached.value };
   const current = schedule(rule, now);
   // Search real minutes so DST gaps and repeated local hours remain accurate.
-  const base = Math.floor(now.getTime() / 60000) * 60000;
   const formatter = timeFormatters(rule.timezone).clock;
+  let previousMinute = minutes(current.clock);
   for (let minute = 1; minute <= 60 * 49; minute++) {
     const at = base + minute * 60000;
     const clock = formatter.format(at);
     const allowed = inWindow(clock, rule.start, rule.stop);
-    if (
-      rule.scheduleStopEnabled === false
-        ? clock === rule.start
-        : allowed !== current.allowed
-    )
-      return {
-        allowed: current.allowed,
-        nextAction:
-          rule.scheduleStopEnabled === false || allowed ? "start" : "stop",
-        nextAt: new Date(at).toISOString(),
-      };
+    const localMinute = minutes(clock);
+    if (startOnly) {
+      const jumped = localMinute !== (previousMinute + 1) % 1440;
+      previousMinute = localMinute;
+      if (clock !== rule.start && !jumped) continue;
+      const after = zoned(at, rule.timezone);
+      const due =
+        clock === rule.start
+          ? after.date
+          : crossedClock(zoned(at - 60000, rule.timezone), after, rule.start);
+      if (!due || due + ":" + rule.start === rule.lastSchedule) continue;
+    } else if (allowed === current.allowed) continue;
+    const value = {
+      allowed: current.allowed,
+      nextAction: startOnly || allowed ? "start" : "stop",
+      nextAt: new Date(at).toISOString(),
+    };
+    if (upcoming.size >= 128 && !upcoming.has(key))
+      upcoming.delete(upcoming.keys().next().value);
+    upcoming.set(key, { from: base, until: at, value });
+    return { ...value };
   }
   return undefined;
 }

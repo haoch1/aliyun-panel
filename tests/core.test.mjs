@@ -159,7 +159,7 @@ test("跨午夜时段、定时开机与数据错误", () => {
     "stop",
   );
 });
-test("出网阈值触发熔断，跨月和用量降低不自动解除", () => {
+test("出网阈值触发当月熔断，新账月仅在确认流量安全后恢复", () => {
   const r = { ...defaultRule(target), keepAlive: true, thresholdEnabled: true },
     i = {
       status: "Running",
@@ -172,19 +172,141 @@ test("出网阈值触发熔断，跨月和用量降低不自动解除", () => {
     action: "stop",
     source: "traffic",
   });
+  // With the legacy recovery option enabled too, same-month dips never unlock.
+  const held = {
+    ...r,
+    hold: "traffic",
+    holdMonth: "2026-10",
+    autoRecover: true,
+  };
+  const before = Date.parse("2026-10-31T15:59:59Z");
+  const after = Date.parse("2026-10-31T16:00:01Z");
+  const stopped = { ...i, status: "Stopped" };
+  const safe = { ...i.usage, used: 0, at: before };
+  for (const usage of [safe, undefined, { ...safe, error: "temporary" }]) {
+    const d = decide({ ...stopped, usage }, held, {}, { now: before });
+    assert.equal(d.action, undefined);
+    assert.equal(d.releaseTraffic, undefined);
+  }
   assert.equal(
-    decide(
-      {
-        ...i,
-        status: "Stopped",
-        usage: { ...i.usage, used: 0, at: now + 31 * 86400000 },
-      },
-      { ...r, hold: "traffic" },
-      {},
-      { now: now + 31 * 86400000 },
-    ).action,
+    decide({ ...stopped, usage: safe }, held, {}, { now: after })
+      .releaseTraffic,
     undefined,
   );
+  const rollover = decide(
+    { ...stopped, usage: { ...safe, at: after } },
+    held,
+    {},
+    { now: after },
+  );
+  assert.equal(rollover.releaseTraffic, true);
+  assert.equal(rollover.action, "start");
+  assert.equal(rollover.source, "traffic-recovery");
+  assert.equal(
+    decide(
+      { ...stopped, usage: { ...i.usage, at: after } },
+      held,
+      {},
+      { now: after },
+    ).latch,
+    true,
+  );
+  assert.equal(
+    decide(
+      { ...stopped, usage: { ...safe, at: after } },
+      { ...held, holdMonth: "2026-11" },
+      {},
+      { now: after },
+    ).releaseTraffic,
+    undefined,
+  );
+  // The threshold may protect an already stopped instance from automatic
+  // starts, but must not falsely claim to have shut it down.
+  assert.equal(decide(stopped, r, {}, { now }).latch, undefined);
+});
+test("跨月恢复不依赖保活，服从定时窗口和人工限制", () => {
+  const after = Date.parse("2026-11-01T00:01:00+08:00");
+  const rule = {
+    ...defaultRule(target),
+    hold: "traffic",
+    holdMonth: "2026-10",
+    thresholdEnabled: true,
+    autoRecover: false,
+  };
+  const i = {
+    status: "Stopped",
+    usage: { used: 1, total: 100, quota: "finite", at: after },
+  };
+  const options = { now: after };
+  for (const keepAlive of [true, false]) {
+    const d = decide(i, { ...rule, keepAlive }, {}, options);
+    assert.equal(d.action, "start");
+    assert.equal(d.releaseTraffic, true);
+    assert.equal(d.source, "traffic-recovery");
+  }
+  const off = decide(
+    i,
+    {
+      ...rule,
+      keepAlive: true,
+      scheduleEnabled: true,
+      start: "08:00",
+      stop: "23:00",
+    },
+    {},
+    options,
+  );
+  assert.equal(off.releaseTraffic, true);
+  assert.equal(off.action, undefined);
+  const on = decide(
+    i,
+    {
+      ...rule,
+      keepAlive: false,
+      scheduleEnabled: true,
+      start: "00:00",
+      stop: "01:00",
+    },
+    {},
+    options,
+  );
+  assert.equal(on.releaseTraffic, true);
+  assert.equal(on.action, "start");
+  assert.equal(on.scheduleKey, "2026-11-01:00:00");
+  for (const overrides of [
+    { hold: "manual" },
+    { paused: true },
+    { trafficRecoveryCancelled: true },
+    { holdMonth: undefined },
+    { holdMonth: "2026-13" },
+    { holdMonth: "2026-12" },
+    { thresholdEnabled: false },
+  ]) {
+    const d = decide(i, { ...rule, ...overrides }, {}, options);
+    assert.equal(d.releaseTraffic, undefined);
+    assert.notEqual(d.action, "start");
+  }
+  const running = decide({ ...i, status: "Running" }, rule, {}, options);
+  assert.equal(running.releaseTraffic, true);
+  assert.equal(running.action, undefined);
+  // The billing cycle rolls over in Beijing, even while a different
+  // configured schedule timezone is still on the previous calendar day.
+  const remoteWindow = decide(
+    i,
+    {
+      ...rule,
+      keepAlive: false,
+      scheduleEnabled: true,
+      timezone: "America/New_York",
+      start: "10:00",
+      stop: "14:00",
+    },
+    {},
+    options,
+  );
+  assert.equal(remoteWindow.releaseTraffic, true);
+  assert.equal(remoteWindow.action, "start");
+  assert.equal(remoteWindow.scheduleKey, "2026-10-31:10:00");
 });
 test("手动关机禁令持久化，重启后保活仍不会拉起", async (t) => {
   const r = setup(t);

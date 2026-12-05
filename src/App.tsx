@@ -10,6 +10,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { eventGroups, type RefreshGroup } from "./resource-events";
@@ -42,13 +43,16 @@ import {
   Field,
 } from "./lib";
 import Instances from "./Instances";
-import { Traffic } from "./Resources";
-import Billing from "./Billing";
 import { PendingButton } from "./components/ui/PendingButton";
-import Logs from "./Logs";
 import { Tooltip } from "./components/ui/Tooltip";
 import { DataRegion, PageLoading } from "./components/ui/DataRegion";
 import { LoadingRegion } from "./components/ui/Skeleton";
+
+const TrafficPage = lazy(() =>
+  import("./Resources").then((module) => ({ default: module.TrafficPage })),
+);
+const BillingPage = lazy(() => import("./Billing"));
+const LogsPage = lazy(() => import("./Logs"));
 const SettingsPage = lazy(() => import("./Settings"));
 
 interface SessionInfo {
@@ -66,6 +70,7 @@ const nav = [
   ["settings", "系统设置", SlidersHorizontal],
 ] as const;
 const empty: Snapshot = { items: [], at: 0, errors: [], refreshing: false };
+const emptyAccounts: Account[] = [];
 const currentPage = () => {
   const page = location.pathname.slice(1);
   return nav.find((n) => n[0] === page)?.[0] || "instances";
@@ -98,6 +103,10 @@ export default function App() {
   const [auth, setAuth] = useState(bootstrap);
   usePasswordManagerPolicy(auth?.authenticated === false);
   const [authError, setAuthError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const authGen = useRef(0);
+  const noticeTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const [revision, setRevision] = useState(0);
   const [groupRevisions, setGroupRevisions] = useState<
     Partial<Record<RefreshGroup, number>>
@@ -112,26 +121,52 @@ export default function App() {
   >([]);
 
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
-  const notice = useCallback((message: string, error = false) => {
-    const id = Date.now() + Math.random();
-    setNotices((v) => [
-      ...v.filter((n) => n.message !== message).slice(-2),
-      { id, message, error },
-    ]);
-    setTimeout(
-      () => setNotices((v) => v.filter((n) => n.id !== id)),
-      error ? 8000 : 3200,
-    );
+  const dismissNotice = useCallback((id: number) => {
+    const timer = noticeTimers.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      noticeTimers.current.delete(id);
+    }
+    setNotices((v) => v.filter((n) => n.id !== id));
+  }, []);
+  const notice = useCallback(
+    (message: string, error = false) => {
+      const id = Date.now() + Math.random();
+      setNotices((v) => [
+        ...v.filter((n) => n.message !== message).slice(-2),
+        { id, message, error },
+      ]);
+      const timer = setTimeout(() => {
+        noticeTimers.current.delete(id);
+        setNotices((v) => v.filter((n) => n.id !== id));
+      }, error ? 8000 : 3200);
+      noticeTimers.current.set(id, timer);
+    },
+    [],
+  );
+  useEffect(() => {
+    const timers = noticeTimers.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
   const loadAuth = useCallback(() => {
+    const gen = ++authGen.current;
     setAuthError("");
     return api<SessionInfo>("/auth")
       .then((v) => {
+        if (gen !== authGen.current) return;
         setCsrf(v.csrf || "");
         setAuth(v);
         setAuthError("");
+        setLogoutError("");
+        setLoggingOut(false);
       })
-      .catch((e) => setAuthError(e.message));
+      .catch((e) => {
+        if (gen !== authGen.current) return;
+        setAuthError(e.message);
+      });
   }, []);
   useEffect(() => {
     if (!bootstrap) void loadAuth();
@@ -151,7 +186,7 @@ export default function App() {
     return () => window.removeEventListener("popstate", handler);
   }, []);
   useEffect(() => {
-    if (!auth?.authenticated) return;
+    if (!auth?.authenticated || loggingOut) return;
     if (isDemo()) {
       let disposed = false;
       let stopAutomation: (() => void) | undefined;
@@ -171,11 +206,18 @@ export default function App() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let connected = false;
     let lastReconcile = Date.now();
-    const reconcile = () => {
-      lastReconcile = Date.now();
+    const pending = new Set<RefreshGroup>();
+    const reconcile = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastReconcile < 1000) return;
+      lastReconcile = now;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      pending.clear();
       refresh();
     };
-    const pending = new Set<RefreshGroup>();
     es.onopen = () => {
       if (connected && !document.hidden) reconcile();
       connected = true;
@@ -201,7 +243,7 @@ export default function App() {
         (es.readyState !== EventSource.OPEN ||
           Date.now() - lastReconcile >= 120000)
       )
-        reconcile();
+        reconcile(true);
     }, 30000);
     const resume = () => {
       if (!document.hidden) reconcile();
@@ -213,7 +255,7 @@ export default function App() {
       clearInterval(poll);
       clearTimeout(timer);
     };
-  }, [auth?.authenticated, refresh]);
+  }, [auth?.authenticated, loggingOut, refresh]);
   const accounts = useData<{ items: Account[] }>(
     auth?.authenticated && (page === "instances" || page === "billing")
       ? "/accounts"
@@ -242,7 +284,10 @@ export default function App() {
     [data.data],
   );
   const orderedAccounts = useMemo(
-    () => sortByName(accounts.data?.items || []),
+    () =>
+      accounts.data?.items?.length
+        ? sortByName(accounts.data.items)
+        : emptyAccounts,
     [accounts.data],
   );
   const initialLoading =
@@ -252,62 +297,89 @@ export default function App() {
         (accounts.initialLoading && !snapshot.items.length))) ||
     (page === "traffic" && data.initialLoading) ||
     (page === "settings" && settings.initialLoading);
-  const select = (p: string, i?: Instance) => {
+  const select = useCallback((p: string, i?: Instance) => {
     const next = nav.find(([route]) => route === p)?.[0];
     if (!next) return;
     if (i) setSelected(key(i));
-    if (page !== next)
-      history.pushState(null, "", `/${next}${location.search}`);
-    setPage(next);
+    setPage((current) => {
+      if (current !== next)
+        history.pushState(null, "", `/${next}${location.search}`);
+      return next;
+    });
     setMobile(false);
-  };
-  const logout = async () => {
+  }, []);
+  const logout = useCallback(async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setLogoutError("");
+    authGen.current++;
     try {
       await api("/logout", {});
       await loadAuth();
     } catch (e) {
+      setLogoutError("未能确认退出，请检查网络后重试。");
       notice((e as Error).message, true);
+      setLoggingOut(false);
     }
-  };
+  }, [loggingOut, loadAuth, notice]);
+  const pageRevision =
+    page === "instances"
+      ? revision + (groupRevisions.traffic || 0) + (groupRevisions.billing || 0)
+      : revision + (groupRevisions[page] || 0);
+  const panelValue = useMemo(
+    () => ({
+      accounts: orderedAccounts,
+      snapshot,
+      loading: data.loading,
+      initialLoading,
+      settings: settings.data,
+      revision: pageRevision,
+      refresh,
+      notice,
+      select,
+      selected,
+    }),
+    [
+      orderedAccounts,
+      snapshot,
+      data.loading,
+      initialLoading,
+      settings.data,
+      pageRevision,
+      refresh,
+      notice,
+      select,
+      selected,
+    ],
+  );
+  const currentNav = nav.find((n) => n[0] === page) || nav[0];
   if (auth && !auth.authenticated)
     return (
       <Auth
         initialized={auth.initialized}
-        onDone={(session) =>
+        onDone={(session) => {
+          authGen.current++;
+          setLogoutError("");
+          setLoggingOut(false);
           setAuth({
             ...auth,
             ...session,
             initialized: true,
             authenticated: true,
-          })
-        }
+          });
+        }}
       />
     );
   return (
-    <PanelContext.Provider
-      value={{
-        accounts: orderedAccounts,
-        snapshot,
-        loading: data.loading,
-        initialLoading,
-        settings: settings.data,
-        revision:
-          page === "instances"
-            ? currentRevision("traffic") + (groupRevisions.billing || 0)
-            : currentRevision(page),
-        refresh,
-        notice,
-        select,
-        selected,
-      }}
-    >
-      <div className="app-shell">
-        <Sidebar open={mobile} onOpenChange={setMobile} id="main-navigation">
+    <PanelContext.Provider value={panelValue}>
+      <div className="shell">
+        <Sidebar open={mobile} onOpenChange={setMobile} id="panel-navigation">
           <a
             className="brand"
             href={"/instances" + location.search}
             onClick={(event) => {
               if (
+                event.button !== 0 ||
                 event.ctrlKey ||
                 event.metaKey ||
                 event.shiftKey ||
@@ -324,31 +396,61 @@ export default function App() {
             </span>
           </a>
           <button
-            className="mobile-close icon-button"
+            type="button"
+            className="sidebar-close icon-button"
             aria-label="关闭导航"
             onClick={() => setMobile(false)}
           >
-            <X />
+            <X size={18} aria-hidden="true" />
           </button>
-          <nav>
+          <nav className="side-nav" aria-label="主导航">
             {nav.map(([p, label, Icon]) => (
-              <button
+              <a
                 key={p}
-                className={page === p ? "active" : ""}
+                href={`/${p}${location.search}`}
+                className={"nav-item" + (page === p ? " active" : "")}
                 aria-current={page === p ? "page" : undefined}
-                onClick={() => select(p)}
+                onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  select(p);
+                }}
               >
-                <Icon size={16} />
-                {label}
-              </button>
+                <Icon size={16} aria-hidden="true" />
+                <span>{label}</span>
+              </a>
             ))}
           </nav>
-          <div className="sidebar-bottom">
+          <div className="side-appearance">
             <ThemeControl compact />
+            {logoutError && (
+              <div role="alert" className="error-box">
+                {logoutError}
+              </div>
+            )}
             {auth?.authenticated && !isDemo() && (
-              <button type="button" className="sidebar-logout" onClick={logout}>
-                <LogOut size={15} />
-                <span>退出登录</span>
+              <button
+                type="button"
+                className="sidebar-logout"
+                disabled={loggingOut}
+                aria-busy={loggingOut}
+                onClick={logout}
+              >
+                <LogOut size={15} aria-hidden="true" />
+                <span>
+                  {loggingOut
+                    ? "正在退出"
+                    : logoutError
+                      ? "重试退出"
+                      : "退出登录"}
+                </span>
               </button>
             )}
           </div>
@@ -357,22 +459,21 @@ export default function App() {
           <header className="topbar">
             <div className="topbar-left">
               <button
+                type="button"
                 className="mobile-menu icon-button"
                 aria-label="打开导航"
                 aria-expanded={mobile}
-                aria-controls="main-navigation"
+                aria-controls="panel-navigation"
                 onClick={() => setMobile(true)}
               >
-                <Menu />
+                <Menu size={20} aria-hidden="true" />
               </button>
-              <div className="breadcrumb" aria-label="当前位置">
+              <nav className="breadcrumb" aria-label="当前位置">
                 <span>控制台</span>
-                <ChevronRight size={13} />
-                <strong>{nav.find((n) => n[0] === page)?.[1]}</strong>
-              </div>
-              <span className="mobile-page-title">
-                {nav.find((n) => n[0] === page)?.[1]}
-              </span>
+                <ChevronRight size={13} aria-hidden="true" />
+                <strong>{currentNav[1]}</strong>
+              </nav>
+              <span className="mobile-page-title">{currentNav[1]}</span>
             </div>
             {isDemo() && (
               <div className="topbar-actions">
@@ -383,7 +484,7 @@ export default function App() {
                 </Tooltip>
                 <a className="demo-exit" href="/">
                   退出演示
-                  <ArrowUpRight size={13} />
+                  <ArrowUpRight size={13} aria-hidden="true" />
                 </a>
               </div>
             )}
@@ -399,7 +500,7 @@ export default function App() {
               <div className="panel-connection-error" role="alert">
                 <h1>暂时无法连接面板</h1>
                 <ErrorBox error={authError} />
-                <button className="button" onClick={loadAuth}>
+                <button type="button" className="button" onClick={loadAuth}>
                   重新连接
                 </button>
               </div>
@@ -411,22 +512,24 @@ export default function App() {
               {auth?.authenticated &&
                 (page === "instances" ? (
                   <Instances />
-                ) : page === "traffic" ? (
-                  <Traffic />
-                ) : page === "billing" ? (
-                  <Billing />
-                ) : page === "settings" ? (
+                ) : (
                   <Suspense
                     fallback={
-                      <LoadingRegion label="正在加载系统设置">
-                        <PageLoading page="settings" />
+                      <LoadingRegion label={"正在加载" + currentNav[1]}>
+                        <PageLoading page={page} />
                       </LoadingRegion>
                     }
                   >
-                    <SettingsPage />
+                    {page === "traffic" ? (
+                      <TrafficPage />
+                    ) : page === "billing" ? (
+                      <BillingPage />
+                    ) : page === "settings" ? (
+                      <SettingsPage />
+                    ) : (
+                      <LogsPage />
+                    )}
                   </Suspense>
-                ) : (
-                  <Logs />
                 ))}
             </DataRegion>
           </main>
@@ -449,13 +552,12 @@ export default function App() {
               )}
               <span>{n.message}</span>
               <button
+                type="button"
                 className="icon-button"
                 aria-label="关闭提示"
-                onClick={() =>
-                  setNotices((v) => v.filter((x) => x.id !== n.id))
-                }
+                onClick={() => dismissNotice(n.id)}
               >
-                <X size={15} />
+                <X size={15} aria-hidden="true" />
               </button>
             </div>
           ))}

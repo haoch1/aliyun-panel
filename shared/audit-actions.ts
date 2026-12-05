@@ -27,6 +27,8 @@ const labels: Record<string, string> = {
   "traffic-limit": "设置自动关机",
   "traffic-auto-stop": "执行自动关机",
   "traffic-auto-stop-check": "检查自动关机规则",
+  "traffic-recovery": "流量保护恢复",
+  "traffic-recovery-start": "跨月流量恢复开机",
 };
 
 export function auditActionLabel(action: string) {
@@ -63,6 +65,8 @@ const successDetails: Record<string, string> = {
   "traffic-limit": "自动关机规则已保存",
   "traffic-auto-stop": "自动关机操作完成",
   "traffic-auto-stop-check": "自动关机规则检查完成",
+  "traffic-recovery": "流量保护检查已完成",
+  "traffic-recovery-start": "跨月流量恢复开机已完成",
 };
 
 export function auditDefaultDetail(action: string, status: string) {

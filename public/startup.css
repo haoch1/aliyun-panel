@@ -1,112 +1,272 @@
+/* Loaded before the application bundle. Mirror layout.css without relying on its tokens. */
 :root {
+  --startup-control-height: 36px;
   --startup-canvas: #f5f5f7;
-  --startup-panel: #fff;
-  --startup-line: #e6e6eb;
-  --startup-fill: #e5e5eb;
+  --startup-panel: #ffffff;
+  --startup-sidebar: #fbfbfd;
+  --startup-topbar: #ffffff;
+  --startup-line: rgb(0 0 0 / 8%);
+  --startup-fill: #ececef;
+  --startup-text: #1d1d1f;
+  --startup-muted: #6e6e73;
 }
 :root[data-theme="dark"] {
-  --startup-canvas: #161618;
-  --startup-panel: #1f1f23;
-  --startup-line: #333339;
-  --startup-fill: #38383e;
+  --startup-canvas: #000000;
+  --startup-panel: #1c1c1e;
+  --startup-sidebar: #161618;
+  --startup-topbar: #161618;
+  --startup-line: rgb(255 255 255 / 9.5%);
+  --startup-fill: #242426;
+  --startup-text: #f5f5f7;
+  --startup-muted: #98989d;
+}
+html:has(#startup-skeleton) {
+  background: var(--startup-canvas);
+}
+@media (min-width: 901px) {
+  html:has(#startup-skeleton) {
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+  }
 }
 body:has(#startup-skeleton) {
   margin: 0;
   background: var(--startup-canvas);
 }
-#startup-skeleton {
+#startup-skeleton,
+#startup-skeleton *,
+#panel-startup,
+#panel-startup * {
   box-sizing: border-box;
-  min-height: 100vh;
+}
+#startup-skeleton {
+  min-height: 100dvh;
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
   background: var(--startup-canvas);
 }
-#startup-skeleton[hidden] {
+#startup-skeleton[hidden],
+#panel-startup[hidden],
+#asset-recovery[hidden] {
   display: none;
 }
-#startup-skeleton .startup-sidebar,
-#startup-skeleton .startup-topbar,
-#startup-skeleton .startup-panel {
-  background: var(--startup-panel);
-  border: 1px solid var(--startup-line);
+.startup-sidebar {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 25px;
+  padding: 0 20px;
+  border-right: 1px solid var(--startup-line);
+  background: var(--startup-sidebar);
 }
-#startup-skeleton .startup-sidebar {
-  display: grid;
-  align-content: start;
-  gap: 24px;
-  padding: 24px 16px;
+.startup-block {
+  display: block;
+  max-width: 100%;
+  width: 124px;
+  height: 13px;
+  border-radius: 5px;
+  background: var(--startup-fill);
 }
-#startup-skeleton .startup-topbar {
+.startup-brand {
+  position: relative;
+  width: 138px;
+  height: 32px;
+  margin: 13px 0 15px;
+}
+.startup-brand::after {
+  content: "";
+  position: absolute;
+  top: 44px;
+  left: -8px;
+  width: 207px;
+  height: 1px;
+  background: var(--startup-line);
+}
+.startup-topbar {
   display: flex;
   align-items: center;
-  height: 56px;
-  padding-inline: 28px;
+  height: 58px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--startup-line);
+  background: var(--startup-topbar);
 }
-#startup-skeleton .startup-content {
-  padding: 28px;
+.startup-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 1360px;
+  margin-inline: auto;
+  padding: 28px 28px 48px;
 }
-#startup-skeleton .startup-block {
-  display: block;
-  width: min(100%, 124px);
-  height: 13px;
-  background: var(--startup-fill);
-  border-radius: 5px;
-}
-#startup-skeleton .startup-brand {
-  height: 31px;
-  margin-bottom: 12px;
-}
-#startup-skeleton .startup-title {
-  width: min(100%, 176px);
-  height: 27px;
-}
-#startup-skeleton .startup-controls {
+.startup-title {
+  width: 132px;
   display: flex;
-  gap: 10px;
-  margin: 20px 0;
+  align-items: center;
+  height: var(--startup-control-height);
+  background: none;
 }
-#startup-skeleton .startup-controls .startup-block {
-  width: min(100%, 190px);
-  height: 36px;
-  border-radius: 9px;
+.startup-title::before {
+  content: "";
+  width: 100%;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--startup-fill);
 }
-#startup-skeleton .startup-panel {
-  border-radius: 16px;
+.startup-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 24px;
+  margin: 16px 0 20px;
+}
+.startup-controls .startup-block {
+  width: 72px;
+}
+.startup-panel {
+  border: 1px solid var(--startup-line);
+  border-radius: 12px;
+  background: var(--startup-panel);
   overflow: hidden;
 }
-#startup-skeleton .startup-row {
+.startup-panel::before {
+  content: "";
+  display: block;
+  box-sizing: content-box;
+  height: var(--startup-control-height);
+  margin: 14px 20px;
+  width: min(55%, 280px);
+  border-radius: 8px;
+  background: var(--startup-fill);
+}
+.startup-row {
   display: grid;
   grid-template-columns: 2fr 1fr 1fr;
   align-items: center;
   gap: 16px;
-  min-height: 66px;
-  padding: 14px 20px;
-}
-#startup-skeleton .startup-row + .startup-row {
+  min-height: 51px;
+  padding: 14px 16px;
   border-top: 1px solid var(--startup-line);
+}
+#panel-startup {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--startup-text);
+  background: var(--startup-canvas);
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+#panel-startup .startup-card,
+#asset-recovery {
+  width: min(100%, 420px);
+  padding: 24px;
+  border: 1px solid var(--startup-line);
+  border-radius: 12px;
+  color: var(--startup-text);
+  background: var(--startup-panel);
+}
+#asset-recovery {
+  box-sizing: border-box;
+  margin: 24px auto;
+  font: 14px/1.6 system-ui, sans-serif;
+}
+#panel-startup h1 {
+  margin: 0 0 20px;
+  font-size: 22px;
+}
+#panel-startup p {
+  line-height: 1.6;
+  font-size: 14px;
+}
+#panel-startup #startup-help {
+  color: var(--startup-muted);
+}
+#panel-startup a,
+#asset-recovery button {
+  color: var(--startup-text);
+}
+@media (min-width: 901px) {
+  .startup-row:first-child {
+    min-height: 40px;
+    padding-block: 8px;
+  }
 }
 @media (max-width: 900px) {
   #startup-skeleton {
     grid-template-columns: minmax(0, 1fr);
   }
-  #startup-skeleton .startup-sidebar {
+  .startup-sidebar {
     display: none;
   }
-  #startup-skeleton .startup-content,
-  #startup-skeleton .startup-topbar {
-    padding-inline: max(
-      14px,
-      env(safe-area-inset-left),
-      env(safe-area-inset-right)
-    );
+  .startup-topbar {
+    height: 54px;
+    padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
   }
-  #startup-skeleton .startup-row {
+  .startup-content {
+    grid-template-areas: "title" "actions" "counts" "panel";
+    padding: 18px max(16px, env(safe-area-inset-right)) max(36px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  .startup-title {
+    grid-area: title;
+    height: 28.6px;
+  }
+  .startup-controls {
+    grid-area: actions;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 12px 0 0;
+  }
+  .startup-controls .startup-block {
+    width: 100%;
+    height: var(--startup-control-height);
+    border-radius: 10px;
+  }
+  .startup-content::after {
+    content: "";
+    grid-area: counts;
+    width: min(100%, 220px);
+    height: 24px;
+    margin: 16px 0 20px;
+    background: repeating-linear-gradient(90deg, var(--startup-fill) 0 56px, transparent 56px 80px) left center / 100% 12px no-repeat;
+  }
+  .startup-panel {
+    grid-area: panel;
+    display: grid;
+    gap: 12px;
+    border: 0;
+    overflow: visible;
+    background: transparent;
+  }
+  .startup-panel::before {
+    box-sizing: border-box;
+    width: 100%;
+    height: calc(2 * var(--startup-control-height) + 34px);
+    margin: 0;
+    border: 1px solid var(--startup-line);
+    border-radius: 12px;
+    background:
+      linear-gradient(var(--startup-fill), var(--startup-fill)) left 12px top 12px / calc(100% - 24px) var(--startup-control-height) no-repeat,
+      linear-gradient(var(--startup-fill), var(--startup-fill)) left 12px bottom 12px / 60% var(--startup-control-height) no-repeat,
+      var(--startup-panel);
+  }
+  .startup-row {
     grid-template-columns: 1fr 1fr;
-    gap: 13px;
-    min-height: 94px;
+    align-content: start;
+    gap: 24px 12px;
+    min-height: 232px;
+    padding: 16px;
+    border: 1px solid var(--startup-line);
+    border-radius: 12px;
+    background: var(--startup-panel);
   }
-  #startup-skeleton .startup-row .startup-block:last-child {
-    grid-column: span 2;
+  .startup-row .startup-block:last-child {
+    grid-column: 1 / -1;
+  }
+}
+@media (pointer: coarse) {
+  :root {
+    --startup-control-height: 44px;
   }
 }
 @media (scripting: none) {

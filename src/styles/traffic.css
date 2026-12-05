@@ -1,38 +1,53 @@
+.traffic-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.traffic-content > * {
+  flex-shrink: 0;
+}
+.resource-picker,
+.traffic-instance-picker {
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+.resource-picker .field,
 .traffic-instance-picker {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 12px;
-  margin-bottom: 20px;
 }
+.resource-picker .field {
+  margin: 0;
+}
+.resource-picker .field > label,
 .traffic-instance-picker > span {
+  flex: none;
   color: var(--muted);
+  font-size: var(--font-sm);
+  font-weight: var(--weight-medium);
 }
+.resource-picker .custom-select,
 .traffic-instance-picker .custom-select {
   width: min(240px, 100%);
-  max-width: 240px;
   min-width: 0;
 }
-.traffic-content .traffic-toolbar {
+.traffic-content > .toolbar {
   justify-content: space-between;
-  margin: 0 0 18px;
   gap: 12px;
-}
-.traffic-periods {
-  display: flex;
-  gap: 6px;
-}
-.traffic-periods .button {
-  white-space: nowrap;
+  margin: 0 0 16px;
 }
 .traffic-warning {
-  padding: 12px 14px;
   margin-bottom: 16px;
+  padding: 12px 14px;
   border: 1px solid var(--warning-border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: var(--warning-soft);
   color: var(--warning);
   font-size: var(--font-sm);
-  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 .traffic-overview {
@@ -40,7 +55,7 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
 }
 .traffic-overview > div {
   padding: 20px 24px;
@@ -54,18 +69,16 @@
   font-size: var(--font-sm);
 }
 .traffic-overview strong {
-  display: block;
-  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+  margin-top: 8px;
   font-size: var(--font-stat);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-.traffic-overview strong {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
 }
 .traffic-overview strong > span {
   font: inherit;
@@ -77,26 +90,26 @@
   letter-spacing: 0;
   color: var(--muted);
 }
-.traffic-details > summary {
+:is(.traffic-daily, .traffic-details) > summary {
   display: flex;
   align-items: center;
   gap: 6px;
   list-style: none;
   padding: 4px 0;
   margin-bottom: 12px;
-  font-size: var(--font-md);
-  font-weight: var(--weight-medium);
+  font-size: var(--font-section);
+  font-weight: var(--weight-semibold);
 }
-.traffic-details > summary::-webkit-details-marker {
+:is(.traffic-daily, .traffic-details) > summary::-webkit-details-marker {
   display: none;
 }
-.traffic-details > summary > svg {
+:is(.traffic-daily, .traffic-details) > summary > svg {
   width: 16px;
   height: 16px;
   transform: rotate(-90deg);
   transition: transform var(--motion-normal);
 }
-.traffic-details[open] > summary > svg {
+:is(.traffic-daily, .traffic-details)[open] > summary > svg {
   transform: rotate(0);
 }
 .traffic-daily-table {
@@ -115,16 +128,17 @@
   text-align: right;
 }
 .traffic-range {
-  margin: 14px 0 22px;
+  margin: 12px 0 20px;
   font-size: var(--font-xs);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .daily-chart {
-  padding: 20px;
+  position: relative;
+  padding: 20px 24px;
   margin-bottom: 20px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
   background: var(--surface);
 }
 .daily-chart-heading {
@@ -147,7 +161,6 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
 }
 .daily-bars {
   display: grid;
@@ -177,14 +190,15 @@
   align-items: flex-end;
   width: 100%;
   flex: 1;
-  background: var(--subtle);
-  border-radius: 3px;
+  background: color-mix(in srgb, var(--subtle) 55%, transparent);
+  border-radius: 5px;
   overflow: hidden;
 }
 .daily-bar-fill {
   display: block;
   width: 100%;
-  background: var(--chart-secondary);
+  border-radius: 5px 5px 0 0;
+  background: linear-gradient(var(--chart-bar-top), var(--chart-bar-bottom));
 }
 .daily-bar[data-active] .daily-bar-track {
   box-shadow: inset 0 0 0 1px var(--chart-secondary);
@@ -228,9 +242,9 @@
   z-index: 250;
   pointer-events: none;
   padding: 12px;
-  background: var(--surface);
+  background: var(--surface-elevated);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-menu);
   box-shadow: var(--shadow);
   font-size: var(--font-sm);
   font-variant-numeric: tabular-nums;
@@ -253,77 +267,78 @@
 .daily-chart-tooltip dd {
   margin: 0;
 }
-.embedded-view .traffic-overview > div {
-  padding: 16px;
+
+/* The inline tooltip receives chart-relative coordinates; portaled tooltips use the viewport. */
+.daily-chart > .daily-chart-tooltip {
+  position: absolute;
+  max-width: calc(100% - 16px);
+}
+:is(.traffic-modal, .resource-modal) .traffic-content {
+  height: 100%;
+}
+:is(.traffic-modal, .resource-modal) :is(.traffic-daily, .traffic-details) .table-wrap {
+  height: auto;
+  max-height: 240px;
+}
+.traffic-note {
+  margin: 16px 0 0;
+  font-size: var(--font-xs);
+  color: var(--muted);
+}
+.traffic-daily,
+.traffic-details {
+  flex-shrink: 0;
+  margin: 0;
+}
+.traffic-daily-table th {
+  position: sticky;
+  top: 0;
+}
+.traffic-daily-table td {
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 900px) {
-  .traffic-instance-picker {
-    padding-bottom: 16px;
-    margin-bottom: 18px;
+  :is(.traffic-modal, .resource-modal) .traffic-content {
+    height: auto;
   }
-  .traffic-instance-picker .custom-select {
-    flex: 1;
+  :is(.traffic-modal, .resource-modal) :is(.traffic-daily, .traffic-details) .table-wrap {
+    max-height: 320px;
   }
   .traffic-overview > div {
     padding: 16px 12px;
   }
   .traffic-overview strong {
     font-size: clamp(18px, 3.8vw, 24px);
-    margin-top: 10px;
   }
   .daily-chart {
-    padding: 16px 12px;
+    padding: 16px;
   }
-  .daily-bars {
-    grid-template-columns: repeat(var(--days), minmax(34px, 1fr));
+  .daily-bars,
+  .daily-chart-empty {
     height: 180px;
   }
-  .daily-bar-date {
-    font-size: var(--font-sm);
+}
+@media (max-width: 600px) {
+  .traffic-daily-table {
+    --traffic-end-column: 23%;
+    min-width: 0;
+  }
+  .table-wrap .traffic-daily-table :is(th, td) {
+    padding-inline: 8px;
+    font-size: var(--font-xs);
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 @media (max-width: 420px) {
-  .traffic-content .traffic-toolbar {
-    align-items: center;
-    gap: 8px;
-  }
-  .traffic-periods {
-    gap: 4px;
-  }
-  .traffic-periods .button {
-    padding: 8px;
-    font-size: var(--font-xs);
-    min-height: 36px;
-  }
-  .traffic-toolbar > .button {
-    padding: 8px 10px;
-    font-size: var(--font-xs);
-    min-height: 36px;
-  }
-  .traffic-overview > div,
-  .embedded-view .traffic-overview > div {
+  .traffic-overview > div {
     padding: 14px 8px;
   }
   .traffic-overview > div > span {
     font-size: var(--font-xs);
   }
   .traffic-overview strong {
-    font-size: 17px;
-  }
-  .traffic-range {
-    font-size: var(--font-sm);
-    line-height: 1.7;
-  }
-}
-@media (max-width: 600px) {
-  .traffic-daily-table {
-    --traffic-end-column: 80px;
-    min-width: 0;
-  }
-  .traffic-daily-table th,
-  .traffic-daily-table td {
-    padding: 12px 8px;
-    font-size: var(--font-xs);
-    white-space: nowrap;
+    font-size: 18px;
+    line-height: 1.3;
   }
 }
