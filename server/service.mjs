@@ -15,6 +15,7 @@ import { nextSchedule } from "./policy.mjs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sortByName } from "../shared/resource-order.ts";
+import { aggregateTrafficSnapshots } from "../shared/traffic-presentation.ts";
 import {
   TrafficHistory,
   MINUTE,
@@ -611,6 +612,21 @@ export class ResourceService {
   readTraffic(t, days) {
     const instance = this.instance(t);
     if (!instance) throw new Error("此实例未添加监控或尚未同步");
+    return this.readTrafficForInstance(instance, days);
+  }
+  readAllTraffic(days) {
+    const entries = this.instances().items.map((instance) => ({
+      name: instance.name,
+      snapshot: this.readTrafficForInstance(instance, days),
+    }));
+    return aggregateTrafficSnapshots(entries, trafficWindow(days, false));
+  }
+  readTrafficForInstance(instance, days) {
+    const t = {
+      accountId: instance.accountId,
+      region: instance.region,
+      id: instance.id,
+    };
     const snapshot = trafficSnapshot(this.store, this.history, instance, days);
     const id = resourceKey(t);
     const key = JSON.stringify([id, days, snapshot.start]);

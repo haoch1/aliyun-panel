@@ -366,21 +366,21 @@ export function createApp(
     res.json({ ok: true });
   });
   route("get", "/api/traffic", async (req, res) => {
-    const { days, ...q } = req.query;
+    const { days, scope, ...q } = req.query;
+    const range =
+      days === "month"
+        ? "month"
+        : z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(30)
+            .parse(days || 7);
+    if (scope === "all" && !Object.keys(q).length)
+      return res.json(service.readAllTraffic(range));
+    if (scope !== undefined) throw new Error("无效的流量查询范围");
     const t = V.target.parse(q);
-    res.json(
-      service.readTraffic(
-        t,
-        days === "month"
-          ? "month"
-          : z.coerce
-              .number()
-              .int()
-              .min(1)
-              .max(30)
-              .parse(days || 7),
-      ),
-    );
+    res.json(service.readTraffic(t, range));
   });
   route("get", "/api/settings", (_req, res) =>
     res.json(store.publicSettings()),

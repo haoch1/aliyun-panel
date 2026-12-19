@@ -12,7 +12,6 @@ import {
   Field,
   InstanceSelect,
   key,
-  target,
   useInstance,
   usePanel,
 } from "./lib";
@@ -32,41 +31,49 @@ function TrafficAmount({ value }: { value: number | null }) {
 }
 
 export function TrafficPage() {
-  const selection = useInstance();
+  const selection = useInstance({ allowAll: true });
   return (
     <>
       <PageHeader title="流量统计" icon={ArrowDownUp} />
       <section className="resource-picker" aria-label="选择实例">
         <Field label="实例">
           <InstanceSelect
+            includeAll
             value={selection.value}
             onChange={selection.setValue}
           />
         </Field>
       </section>
-      <Traffic instance={selection.instance} />
+      <Traffic instance={selection.instance} all={selection.all} />
     </>
   );
 }
 
 export function Traffic({
   instance: supplied,
+  all = false,
   embedded = false,
 }: {
   instance?: Instance;
+  all?: boolean;
   embedded?: boolean;
 }) {
   const p = usePanel();
   const instance = useMemo(
     () =>
-      supplied
+      !all && supplied
         ? p.snapshot.items.find((i) => key(i) === key(supplied)) || supplied
         : undefined,
-    [supplied, p.snapshot.items],
+    [all, supplied, p.snapshot.items],
   );
   const [days, setDays] = useState("month");
-  const t = instance ? target(instance) : undefined;
-  const d = useTraffic(instance, days, p.revision);
+  const hasScope = all ? p.snapshot.items.length > 0 : Boolean(instance);
+  const d = useTraffic(
+    all ? "all" : instance,
+    days,
+    p.revision,
+    all ? p.snapshot.items : undefined,
+  );
   const rows = useMemo(
     () =>
       [...(d.data?.items || [])].sort((a, b) => b.date.localeCompare(a.date)),
@@ -80,7 +87,7 @@ export function Traffic({
           label="统计范围"
           value={days}
           onChange={setDays}
-          disabled={!t}
+          disabled={!hasScope}
           options={[
             ["month", "本月"],
             ["7", "近 7 天"],
@@ -94,7 +101,7 @@ export function Traffic({
           {d.data.warnings.join("；")}
         </div>
       )}
-      {instance && (
+      {hasScope && (
         <>
           <section
             className="traffic-overview"
@@ -139,12 +146,12 @@ export function Traffic({
           </div>
         </>
       )}
-      {!t ? (
+      {!hasScope ? (
         <Empty>暂无实例，请先添加实例</Empty>
       ) : (
         <>
           <DailyTrafficChart
-            key={key(instance!) + days}
+            key={(all ? "all:" : key(instance!)) + days}
             rows={rows}
             loading={d.initialLoading}
           />

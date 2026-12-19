@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  aggregateTrafficSnapshots,
   chartTooltipPosition,
   trafficBars,
   trafficTotals,
@@ -143,4 +144,131 @@ test("范围显示与后台北京时间一致，不受浏览器系统时区影�
     "2026-10-01 00:00 → 2026-10-15 19:00（UTC+08:00）",
   );
   assert.equal(trafficRange(undefined, undefined), "—");
+});
+
+test("多实例流量快照汇总支持重叠与非重叠日期、保留零值并传播缺失方向与错误前缀", () => {
+  const empty = aggregateTrafficSnapshots([], { start: 100, end: 200 });
+  assert.deepEqual(empty, {
+    start: 100,
+    end: 200,
+    timezone: "Asia/Shanghai",
+    estimated: true,
+    checkedAt: 0,
+    items: [],
+    errors: [],
+    warnings: [],
+  });
+
+  const merged = aggregateTrafficSnapshots(
+    [
+      {
+        name: "CDT1",
+        snapshot: {
+          start: 1000,
+          end: 5000,
+          timezone: "Asia/Shanghai",
+          estimated: false,
+          checkedAt: 4000,
+          items: [
+            {
+              date: "2026-12-01",
+              inBytes: 100,
+              outBytes: 200,
+              inPoints: 24,
+              outPoints: 24,
+            },
+            {
+              date: "2026-12-02",
+              inBytes: 0,
+              outBytes: 0,
+              inPoints: 10,
+              outPoints: 10,
+            },
+            {
+              date: "2026-12-03",
+              inBytes: null,
+              outBytes: 30,
+              inPoints: 1,
+              outPoints: 2,
+            },
+          ],
+          errors: ["查询失败", "查询失败"],
+          warnings: ["历史缺失"],
+        },
+      },
+      {
+        name: "CDT2",
+        snapshot: {
+          start: 500,
+          end: 6000,
+          timezone: "Asia/Shanghai",
+          estimated: true,
+          checkedAt: 5500,
+          items: [
+            {
+              date: "2026-12-01",
+              inBytes: 50,
+              outBytes: 70,
+              inPoints: 12,
+              outPoints: 12,
+            },
+            {
+              date: "2026-12-03",
+              inBytes: 40,
+              outBytes: 50,
+              inPoints: 3,
+              outPoints: 4,
+            },
+            {
+              date: "2026-12-04",
+              inBytes: 10,
+              outBytes: 20,
+              inPoints: 5,
+              outPoints: 5,
+            },
+          ],
+          errors: ["超时"],
+          warnings: ["旧 EIP 警告"],
+        },
+      },
+    ],
+    { start: 0, end: 0 },
+  );
+
+  assert.equal(merged.start, 500);
+  assert.equal(merged.end, 6000);
+  assert.equal(merged.estimated, true);
+  assert.equal(merged.checkedAt, 5500);
+  assert.deepEqual(merged.items, [
+    {
+      date: "2026-12-04",
+      inBytes: 10,
+      outBytes: 20,
+      inPoints: 5,
+      outPoints: 5,
+    },
+    {
+      date: "2026-12-03",
+      inBytes: null,
+      outBytes: 80,
+      inPoints: 4,
+      outPoints: 6,
+    },
+    {
+      date: "2026-12-02",
+      inBytes: 0,
+      outBytes: 0,
+      inPoints: 10,
+      outPoints: 10,
+    },
+    {
+      date: "2026-12-01",
+      inBytes: 150,
+      outBytes: 270,
+      inPoints: 36,
+      outPoints: 36,
+    },
+  ]);
+  assert.deepEqual(merged.errors, ["CDT1：查询失败", "CDT2：超时"]);
+  assert.deepEqual(merged.warnings, ["CDT1：历史缺失", "CDT2：旧 EIP 警告"]);
 });

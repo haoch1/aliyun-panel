@@ -314,12 +314,14 @@ export function InstanceSelect({
   onChange,
   id,
   disabled,
+  includeAll = false,
   "aria-describedby": describedBy,
 }: {
   value: string;
   onChange: (v: string) => void;
   id?: string;
   disabled?: boolean;
+  includeAll?: boolean;
   "aria-describedby"?: string;
 }) {
   const { snapshot } = usePanel();
@@ -336,6 +338,9 @@ export function InstanceSelect({
       <option value="" disabled>
         选择实例
       </option>
+      {includeAll && snapshot.items.length > 0 && (
+        <option value="all">全部</option>
+      )}
       {snapshot.items.map((i) => (
         <option key={key(i)} value={key(i)}>
           {i.name}
@@ -344,19 +349,28 @@ export function InstanceSelect({
     </Select>
   );
 }
-export function useInstance() {
+export function useInstance({ allowAll = false }: { allowAll?: boolean } = {}) {
   const p = usePanel();
   const [choice, setChoice] = useState({
     external: p.selected,
-    value: p.selected || "",
+    value: p.selected || (allowAll ? "all" : ""),
   });
   const chosen = choice.external === p.selected ? choice.value : p.selected;
   const setValue = useCallback(
     (value: string) => setChoice({ external: p.selected, value }),
     [p.selected],
   );
+  if (allowAll) {
+    const matched =
+      chosen && chosen !== "all"
+        ? p.snapshot.items.find((i) => key(i) === chosen)
+        : undefined;
+    const all = p.snapshot.items.length > 0 && !matched;
+    const value = matched ? key(matched) : all ? "all" : "";
+    return { value, setValue, instance: matched, all };
+  }
   const instance =
     p.snapshot.items.find((i) => key(i) === chosen) || p.snapshot.items[0];
   const value = instance ? key(instance) : "";
-  return { value, setValue, instance };
+  return { value, setValue, instance, all: false };
 }

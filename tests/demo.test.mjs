@@ -294,6 +294,38 @@ test("demo notification choices persist and filter unchecked automatic events", 
   }
 });
 
+test("演示模式支持查询全部实例汇总流量", async () => {
+  const list = (await request("/instances")).items;
+  assert.ok(list.length > 0);
+  const singles = await Promise.all(
+    list.map((i) =>
+      request(
+        "/traffic?" +
+          new URLSearchParams({
+            accountId: i.accountId,
+            region: i.region,
+            id: i.id,
+            days: "month",
+          }),
+      ),
+    ),
+  );
+  const combined = await request("/traffic?scope=all&days=month");
+  assert.equal(combined.items.length, singles[0].items.length);
+  const sumIn = (rows) => rows.reduce((n, r) => n + r.inBytes, 0);
+  const sumOut = (rows) => rows.reduce((n, r) => n + r.outBytes, 0);
+  assert.ok(
+    Math.abs(
+      sumIn(combined.items) - singles.reduce((n, s) => n + sumIn(s.items), 0),
+    ) < 1,
+  );
+  assert.ok(
+    Math.abs(
+      sumOut(combined.items) - singles.reduce((n, s) => n + sumOut(s.items), 0),
+    ) < 1,
+  );
+});
+
 test("演示模式移除全部实例后不刷空检测日志，也不发送空汇总", async (t) => {
   for (const i of (await request("/instances")).items)
     await request("/monitors", i, "DELETE");

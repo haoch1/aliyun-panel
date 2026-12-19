@@ -345,3 +345,91 @@ test("元数据错误可见并持久冷却，不因 SSE 重读形成重试循环
     null,
   );
 });
+
+test("汇总全部实例流量接口按日叠加、非阻塞刷新、附带实例名前缀错误并校验 scope 参数", async (t) => {
+  const r = await runtime(t),
+    monitor = r.gateway.monitor.bind(r.gateway);
+  const dataTarget = { ...target, id: "i-data" };
+  const savedData = await r.service.traffic(dataTarget, "month");
+  const expectedByDate = new Map();
+  for (const row of [...r.saved.items, ...savedData.items]) {
+    const cur = expectedByDate.get(row.date) || {
+      inBytes: 0,
+      outBytes: 0,
+    };
+    cur.inBytes += row.inBytes;
+    cur.outBytes += row.outBytes;
+    expectedByDate.set(row.date, cur);
+  }
+  r.advance(6);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  r.gateway.monitor = async (...args) => {
+    await held;
+    return monitor(...args);
+  };
+  try {
+    const combined = r.service.readAllTraffic("month");
+    assert.equal(typeof combined.then, "undefined");
+    assert.ok(combined.items.length > 0);
+    for (const row of combined.items) {
+      assert.equal(row.inBytes, expectedByDate.get(row.date).inBytes);
+      assert.equal(row.outBytes, expectedByDate.get(row.date).outBytes);
+    }
+    const dataName = r.service.instance(dataTarget).name;
+    r.store.put("traffic-read-error", resourceKey(dataTarget), {
+      ...dataTarget,
+      source: monitorSource(r.service.instance(dataTarget)),
+      retryAt: Date.now() + 5 * minute,
+      attemptStart: r.saved.start,
+      attemptEnd: r.saved.end,
+      error: "Forbidden: fixture data error",
+    });
+
+    r.store.setPassword("snapshot-test-password");
+    const session = r.store.createSession(12);
+    const server = createApp(r, { dist: "dist", testMode: true }).listen(
+      0,
+      "127.0.0.1",
+    );
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = "http://127.0.0.1:" + server.address().port;
+    t.after(
+      () =>
+        new Promise((resolve) => {
+          server.closeAllConnections();
+          server.close(resolve);
+        }),
+    );
+    const headers = { cookie: "aliyun_panel_session=" + session.token };
+    const allRes = await fetch(url + "/api/traffic?scope=all&days=month", {
+      headers,
+      signal: AbortSignal.timeout(2000),
+    });
+    assert.equal(allRes.status, 200);
+    const allJson = await allRes.json();
+    assert.deepEqual(
+      allJson.items.map((x) => [x.date, x.inBytes, x.outBytes]),
+      combined.items.map((x) => [x.date, x.inBytes, x.outBytes]),
+    );
+    assert.ok(
+      allJson.errors.some(
+        (msg) => msg.startsWith(dataName + "：") && /Forbidden/.test(msg),
+      ),
+    );
+
+    for (const query of [
+      "scope=invalid&days=month",
+      "scope=all&days=month&id=i-web",
+    ]) {
+      const badRes = await fetch(url + "/api/traffic?" + query, {
+        headers,
+        signal: AbortSignal.timeout(2000),
+      });
+      assert.equal(badRes.status, 400);
+    }
+  } finally {
+    release();
+  }
+  await Promise.all(r.service.trafficReads.values());
+});

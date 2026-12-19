@@ -7,6 +7,7 @@ import {
 } from "../../shared/notification-preferences.ts";
 import { commonRegions } from "../../shared/regions.ts";
 import { defaultLogRetention } from "../../shared/log-retention.ts";
+import { aggregateTrafficSnapshots } from "../../shared/traffic-presentation.ts";
 const testFast =
   typeof process !== "undefined" &&
   Boolean(
@@ -1010,9 +1011,29 @@ export async function demoApi(
         i.rule.trafficRecoveryCancelled = undefined;
       });
   } else if (p === "/traffic") {
-    const trafficInstance = find(t);
-    trafficInstance.usage!.at = now();
-    result = trafficSnapshot(trafficInstance, q.get("days") || "7");
+    const range = q.get("days") || "7";
+    if (q.get("scope") === "all") {
+      const nowAt = now();
+      const daysCount =
+        range === "month"
+          ? Number(zoned(new Date(nowAt), "Asia/Shanghai").date.slice(-2))
+          : Number(range);
+      const fallbackWindow = {
+        start: nowAt - daysCount * 86400000,
+        end: nowAt,
+      };
+      result = aggregateTrafficSnapshots(
+        instances.map((i) => {
+          if (i.usage) i.usage.at = nowAt;
+          return { name: i.name, snapshot: trafficSnapshot(i, range) };
+        }),
+        fallbackWindow,
+      );
+    } else {
+      const trafficInstance = find(t);
+      trafficInstance.usage!.at = now();
+      result = trafficSnapshot(trafficInstance, range);
+    }
   } else if (p === "/jobs" && method === "GET") result = { items: jobs };
   else if (/^\/jobs\/[^/]+\/recheck$/.test(p)) {
     const j = jobs.find((j) => j.id === p.split("/")[2]);
